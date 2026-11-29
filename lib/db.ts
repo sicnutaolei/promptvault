@@ -80,6 +80,9 @@ CREATE TABLE IF NOT EXISTS site_settings (
   value TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE VIRTUAL TABLE IF NOT EXISTS prompt_search USING fts5(
+  title, positive_prompt, negative_prompt, tags, tokenize = 'trigram'
+);
 CREATE INDEX IF NOT EXISTS idx_prompt_images_prompt ON prompt_images(prompt_id);
 CREATE INDEX IF NOT EXISTS idx_collection_prompts_col ON collection_prompts(collection_id);
 CREATE INDEX IF NOT EXISTS idx_prompts_visibility ON prompts(visibility, status);
@@ -112,6 +115,28 @@ function initAdmin(db: Database.Database) {
   console.log(`${line}\n`);
 }
 
+function initSearchIndex(db: Database.Database) {
+  const counts = db
+    .prepare('SELECT (SELECT COUNT(*) FROM prompts) AS prompts, (SELECT COUNT(*) FROM prompt_search) AS indexed')
+    .get() as { prompts: number; indexed: number };
+  if (counts.prompts === counts.indexed) return;
+
+  const insert = db.prepare(`
+    INSERT INTO prompt_search(rowid, title, positive_prompt, negative_prompt, tags)
+    SELECT p.id, p.title, p.positive_prompt, COALESCE(p.negative_prompt, ''),
+      COALESCE((
+        SELECT group_concat(t.name, ' ')
+        FROM prompt_tags pt JOIN tags t ON t.id = pt.tag_id
+        WHERE pt.prompt_id = p.id
+      ), '')
+    FROM prompts p
+  `);
+  db.transaction(() => {
+    db.prepare('DELETE FROM prompt_search').run();
+    insert.run();
+  })();
+}
+
 function initDb(): Database.Database {
   ensureDirs();
   const db = new Database(DB_PATH);
@@ -119,6 +144,7 @@ function initDb(): Database.Database {
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
   db.exec(SCHEMA);
+  initSearchIndex(db);
   initAdmin(db);
   return db;
 }

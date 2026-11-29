@@ -1,4 +1,5 @@
 import { getDb } from './db';
+import { cached } from './cache';
 import type {
   CollectionCard, CollectionRow, Paged, PromptCard, PromptDetail, PromptImage, PromptRow, PromptTile,
 } from './types';
@@ -38,7 +39,11 @@ const THUMB_SELECT = `(
 
 const CARD_SELECT = `SELECT p.*, ${THUMB_SELECT} FROM prompts p`;
 
-const TILE_SELECT = `SELECT p.id, p.title, p.updated_at, ${THUMB_SELECT} FROM prompts p`;
+const TILE_FIELDS = `p.id, p.title, p.updated_at, ${THUMB_SELECT}`;
+
+function ftsPhrase(query: string): string {
+  return `"${query.replace(/"/g, '""')}"`;
+}
 
 const VISIBLE_SQL = `p.status = 'published' AND p.visibility = 'public'`;
 
@@ -81,36 +86,49 @@ export function getPromptDetail(id: number): (PromptDetail & { publiclyVisible: 
 }
 
 export function listPublicPrompts(params: { q?: string; tag?: string; page?: number }): Paged<PromptTile> {
-  const db = getDb();
-  const where: string[] = [VISIBLE_SQL];
-  const args: (string | number)[] = [];
-  if (params.q) {
-    where.push('(p.title LIKE ? OR p.positive_prompt LIKE ? OR p.negative_prompt LIKE ? OR EXISTS (SELECT 1 FROM prompt_tags ptq JOIN tags tq ON tq.id = ptq.tag_id WHERE ptq.prompt_id = p.id AND tq.name LIKE ?))');
-    const like = `%${params.q}%`;
-    args.push(like, like, like, like);
-  }
-  if (params.tag) {
-    where.push('EXISTS (SELECT 1 FROM prompt_tags ptf JOIN tags tf ON tf.id = ptf.tag_id WHERE ptf.prompt_id = p.id AND tf.name = ?)');
-    args.push(params.tag);
-  }
-  const clause = where.join(' AND ');
-  const total = (db.prepare(`SELECT COUNT(*) AS n FROM prompts p WHERE ${clause}`).get(...args) as { n: number }).n;
-  const totalPages = Math.max(1, Math.ceil(total / PUBLIC_PAGE_SIZE));
-  const page = Math.min(Math.max(1, params.page || 1), totalPages);
-  const items = db
-    .prepare(`${TILE_SELECT} WHERE ${clause} ORDER BY p.updated_at DESC, p.id DESC LIMIT ? OFFSET ?`)
-    .all(...args, PUBLIC_PAGE_SIZE, (page - 1) * PUBLIC_PAGE_SIZE) as PromptTile[];
-  return { items, page, pageSize: PUBLIC_PAGE_SIZE, total, totalPages };
+  const cacheKey = `public-prompts:${JSON.stringify([params.q || '', params.tag || '', params.page || 1])}`;
+  return cached(cacheKey, () => {
+    const db = getDb();
+    const where: string[] = [VISIBLE_SQL];
+    const args: (string | number)[] = [];
+    const useFts = Boolean(params.q && [...params.q].length >= 3);
+
+    if (params.q) {
+      if (useFts) {
+        where.push('prompt_search MATCH ?');
+        args.push(ftsPhrase(params.q));
+      } else {
+        where.push('(p.title LIKE ? OR p.positive_prompt LIKE ? OR p.negative_prompt LIKE ? OR EXISTS (SELECT 1 FROM prompt_tags ptq JOIN tags tq ON tq.id = ptq.tag_id WHERE ptq.prompt_id = p.id AND tq.name LIKE ?))');
+        const like = `%${params.q}%`;
+        args.push(like, like, like, like);
+      }
+    }
+    if (params.tag) {
+      where.push('EXISTS (SELECT 1 FROM prompt_tags ptf JOIN tags tf ON tf.id = ptf.tag_id WHERE ptf.prompt_id = p.id AND tf.name = ?)');
+      args.push(params.tag);
+    }
+
+    const from = useFts ? 'prompt_search JOIN prompts p ON p.id = prompt_search.rowid' : 'prompts p';
+    const clause = where.join(' AND ');
+    const total = (db.prepare(`SELECT COUNT(*) AS n FROM ${from} WHERE ${clause}`).get(...args) as { n: number }).n;
+    const totalPages = Math.max(1, Math.ceil(total / PUBLIC_PAGE_SIZE));
+    const page = Math.min(Math.max(1, params.page || 1), totalPages);
+    const items = db
+      .prepare(`SELECT ${TILE_FIELDS} FROM ${from} WHERE ${clause} ORDER BY p.updated_at DESC, p.id DESC LIMIT ? OFFSET ?`)
+      .all(...args, PUBLIC_PAGE_SIZE, (page - 1) * PUBLIC_PAGE_SIZE) as PromptTile[];
+    return { items, page, pageSize: PUBLIC_PAGE_SIZE, total, totalPages };
+  });
 }
 
-export function listPublicPromptEntries(): { id: number; updated_at: string }[] {
+export function listPublicPromptEntries(limit = 5000): { id: number; updated_at: string }[] {
+  const safeLimit = Math.max(1, Math.min(50000, Math.trunc(limit)));
   return getDb()
-    .prepare("SELECT p.id, p.updated_at FROM prompts p WHERE p.status = 'published' AND p.visibility = 'public' ORDER BY p.updated_at DESC, p.id DESC")
-    .all() as { id: number; updated_at: string }[];
+    .prepare("SELECT p.id, p.updated_at FROM prompts p WHERE p.status = 'published' AND p.visibility = 'public' ORDER BY p.updated_at DESC, p.id DESC LIMIT ?")
+    .all(safeLimit) as { id: number; updated_at: string }[];
 }
 
 export function listPublicTags(): { name: string; count: number }[] {
-  return getDb()
+  return cached('public-tags', () => getDb()
     .prepare(
       `SELECT t.name, COUNT(DISTINCT pt.prompt_id) AS count
        FROM tags t
@@ -119,7 +137,7 @@ export function listPublicTags(): { name: string; count: number }[] {
        WHERE p.status = 'published' AND p.visibility = 'public'
        GROUP BY t.id ORDER BY count DESC, t.name ASC`,
     )
-    .all() as { name: string; count: number }[];
+    .all() as { name: string; count: number }[]);
 }
 
 export function listTags(): { name: string; count: number }[] {

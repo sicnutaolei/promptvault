@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getDb, nowIso, ORIGINAL_DIR, THUMB_DIR } from './db';
+import { invalidatePublicCache } from './cache';
 import { unlinkUpload } from './media';
 import type { CollectionRow, PromptRow } from './types';
 
@@ -150,6 +151,19 @@ function tagIdsFor(names: string[]): number[] {
   return Array.from(new Set(ids));
 }
 
+function syncPromptSearchRow(db: ReturnType<typeof getDb>, id: number): void {
+  db.prepare('DELETE FROM prompt_search WHERE rowid = ?').run(id);
+  const prompt = db
+    .prepare('SELECT title, positive_prompt, negative_prompt FROM prompts WHERE id = ?')
+    .get(id) as { title: string; positive_prompt: string; negative_prompt: string | null } | undefined;
+  if (!prompt) return;
+  const tags = db
+    .prepare('SELECT t.name FROM prompt_tags pt JOIN tags t ON t.id = pt.tag_id WHERE pt.prompt_id = ? ORDER BY t.name')
+    .all(id) as { name: string }[];
+  db.prepare('INSERT INTO prompt_search(rowid, title, positive_prompt, negative_prompt, tags) VALUES (?, ?, ?, ?, ?)')
+    .run(id, prompt.title, prompt.positive_prompt, prompt.negative_prompt ?? '', tags.map((t) => t.name).join(' '));
+}
+
 export function createPrompt(input: PromptInput): PromptRow {
   const db = getDb();
   const ts = nowIso();
@@ -165,9 +179,11 @@ export function createPrompt(input: PromptInput): PromptRow {
     }
     const img = db.prepare('INSERT INTO prompt_images (prompt_id, role, file_path, thumb_path, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)');
     (input.images || []).forEach((image, index) => img.run(id, image.role, image.filePath, image.thumbPath, index, ts));
+    syncPromptSearchRow(db, id);
     return id;
   });
   const id = tx();
+  invalidatePublicCache();
   return db.prepare('SELECT * FROM prompts WHERE id = ?').get(id) as PromptRow;
 }
 
@@ -189,6 +205,7 @@ export function updatePrompt(id: number, input: PromptInput): PromptRow | null {
     db.prepare('DELETE FROM prompt_images WHERE prompt_id = ?').run(id);
     const img = db.prepare('INSERT INTO prompt_images (prompt_id, role, file_path, thumb_path, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)');
     (input.images || []).forEach((image, index) => img.run(id, image.role, image.filePath, image.thumbPath, index, nowIso()));
+    syncPromptSearchRow(db, id);
   });
   tx();
   for (const old of oldImages) {
@@ -197,18 +214,25 @@ export function updatePrompt(id: number, input: PromptInput): PromptRow | null {
       unlinkUpload(old.thumb_path);
     }
   }
+  invalidatePublicCache();
   return db.prepare('SELECT * FROM prompts WHERE id = ?').get(id) as PromptRow;
 }
 
 export function deletePrompt(id: number): boolean {
   const db = getDb();
   const images = db.prepare('SELECT file_path, thumb_path FROM prompt_images WHERE prompt_id = ?').all(id) as { file_path: string; thumb_path: string }[];
-  const res = db.prepare('DELETE FROM prompts WHERE id = ?').run(id);
-  if (!res.changes) return false;
+  const tx = db.transaction(() => {
+    const res = db.prepare('DELETE FROM prompts WHERE id = ?').run(id);
+    if (!res.changes) return false;
+    db.prepare('DELETE FROM prompt_search WHERE rowid = ?').run(id);
+    return true;
+  });
+  if (!tx()) return false;
   for (const image of images) {
     unlinkUpload(image.file_path);
     unlinkUpload(image.thumb_path);
   }
+  invalidatePublicCache();
   return true;
 }
 

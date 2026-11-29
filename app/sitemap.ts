@@ -4,9 +4,11 @@ import { siteUrl } from '@/lib/site';
 
 export const dynamic = 'force-dynamic';
 
+const SITEMAP_MAX_PROMPTS = 5000;
+
 export default function sitemap(): MetadataRoute.Sitemap {
   const base = siteUrl();
-  const prompts = listPublicPromptEntries();
+  const prompts = listPublicPromptEntries(SITEMAP_MAX_PROMPTS);
 
   return [
     {
