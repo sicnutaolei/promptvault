@@ -31,20 +31,55 @@ docker compose logs app | grep -A2 "\[INIT\]"
 
 ## 备份与恢复
 
-```bash
-./scripts/backup.sh          # 生成 backup-YYYYmmdd-HHMMSS.tar.gz（包含数据库与图片）
-```
+### 自动备份（默认坚果云 WebDAV）
+
+后台 **设置 → 自动备份** 里填写即可，不需要改 `docker-compose.yml`：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| WebDAV 地址 | `https://dav.jianguoyun.com/dav/` | 坚果云固定地址 |
+| 账号 | — | 坚果云登录邮箱 |
+| 应用密码 | — | 坚果云 **账户信息 → 安全选项 → 添加应用密码** 生成，不是登录密码 |
+| 远程目录 | `promptvault` | 不存在会自动创建 |
+| 保留份数 | 7 | 1–30，按文件名倒序保留最新的 N 份 |
+| 每日时刻 / 时区 | 03:30 / `Asia/Shanghai` | 进程内调度器每 5 分钟检查一次 |
+
+勾选「启用每日自动备份」后生效。建议顺序：**测试连接 → 立即备份 → 再启用**。
+
+归档内容：
+
+- `app.db`：用 `db.backup()` 生成的一致性快照（WAL 下安全，不会拿到半截事务）。
+- `uploads/original/*.webp`、`uploads/thumb/*.webp`：全部图片。
+- `manifest.json`：格式版本、时间、时区、记录数、图片数、`dbSha256`、字节数。
+- 不含 `.session-secret`，也不含 `.backup-key`。
+
+行为细节：
+
+- 文件名 `promptvault-YYYYMMDD-HHMMSS.tar.gz`，时间按配置时区。
+- 单份上限 300MB，超出直接失败并记错误，不做静默截断。
+- 当天失败最多重试 3 次（每次间隔 ≥30 分钟），避免配置写错时反复打远程；状态、文件、体积、耗时、错误都显示在设置页。
+- 同一时刻只允许一个备份任务，重复触发返回 409。
+- 应用密码用 AES-256-GCM 加密后存进 `site_settings`，密钥单独放在 `DATA_DIR/.backup-key`（0600），不随备份上传。
 
 恢复：
 
 ```bash
 docker compose down
 rm -rf data && mkdir -p data
-tar xzf backup-20260101-120000.tar.gz -C data
+tar xzf promptvault-20260101-120000.tar.gz -C data
+rm -f data/manifest.json
 docker compose up -d
 ```
 
-脚本优先在容器内打包（`docker compose exec app tar`），因此不受宿主机上 `data/` 属主为 root 的影响；容器未运行时退回 `docker run` 只读挂载。建议先停容器再打包，SQLite 的 WAL 才会完整落盘；本项目开启 WAL，热备可能丢失最后几条写入。
+恢复后 `.session-secret` 与 `.backup-key` 都是新的：需要重新登录，并重新填一次 WebDAV 应用密码（旧密文解不开）。
+
+### 离线备份脚本（可选）
+
+```bash
+./scripts/backup.sh          # 生成 backup-YYYYmmdd-HHMMSS.tar.gz（包含数据库与图片）
+```
+
+脚本优先在容器内打包（`docker compose exec app tar`），因此不受宿主机上 `data/` 属主为 root 的影响；容器未运行时退回 `docker run` 只读挂载。与 WebDAV 自动备份互不影响。建议先停容器再打包，SQLite 的 WAL 才会完整落盘；本项目开启 WAL，热备可能丢失最后几条写入。
 
 ## 维护
 
@@ -60,6 +95,13 @@ docker compose up -d
 - 开发模式不注册 service worker；验证安装请用 `npm run build && npm start` 或容器。
 - 修改缓存策略后，提升 `public/sw.js` 顶部的 `VERSION`，旧缓存会在激活时清掉。
 - 分享卡片、sitemap、robots 的绝对地址都取自 `SITE_URL`，公网部署时务必改成实际 HTTPS 域名。
+
+## API
+
+- **站内接口**（Web 用，Cookie 会话）：`/api/auth/*`、`/api/admin/*`、`/api/public/*`。
+- **客户端接口**（v1，稳定契约）：`GET /api/v1/meta`、`POST /api/v1/auth/token`、`GET /api/v1/prompts`、`GET /api/v1/prompts/{id}`、`GET /api/v1/tags`，用 `Authorization: Bearer <token>` 鉴权。
+- `getSession()` 同时认 Cookie 与 Bearer，因此 `/api/admin/*` 对原生端也可直接调用。
+- 字段、错误码、游标分页与版本策略见 [`API设计.md`](./API设计.md)。
 
 ## 环境变量
 
@@ -146,6 +188,7 @@ netsh interface portproxy show v4tov4
 ```
 app/                 # 页面与 Route Handlers
   api/auth|public|admin|health
+  api/v1/            # 客户端接口（meta / auth/token / prompts / tags）
   admin/(panel)/     # 登录保护的后台页面
   p/[id], media/[...path]
   not-found.tsx        # 自定义 404
@@ -155,13 +198,14 @@ app/                 # 页面与 Route Handlers
 components/          # 展示组件与后台 Client Components
 lib/
   db.ts              # 建表、管理员初始化、session secret
-  auth.ts            # JWT、Cookie、Origin、限流
-  queries.ts         # 读查询（首页/详情/统计）
+  auth.ts            # JWT、Cookie、Bearer、Origin、限流
+  queries.ts         # 读查询（首页/详情/统计/游标流）
   mutations.ts       # 写操作（收藏夹/提示词/标签/清理）
   settings.ts        # 首页 Slogan 读写
   site.ts            # 站点名与对外 URL（运行时读 SITE_URL）
   media.ts, urls.ts  # 路径安全、媒体 URL
   validators.ts      # zod 入参校验
+  backup/            # tar 打包、WebDAV、配置加密、调度
 scripts/backup.sh
 Dockerfile / docker-compose.yml / next.config.ts
 ```

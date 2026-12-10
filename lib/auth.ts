@@ -1,4 +1,4 @@
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { SignJWT, jwtVerify } from 'jose';
 import { getSessionSecret } from './db';
 
@@ -35,10 +35,21 @@ export async function verifySessionToken(token: string): Promise<SessionPayload 
   }
 }
 
-/** Read the current admin session from cookies (server components + route handlers). */
+/** Cookie（Web）或 Authorization: Bearer（原生客户端）二选一。 */
+function bearerToken(header: string | null): string | null {
+  if (!header) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match ? match[1].trim() : null;
+}
+
+/** Read the current admin session from cookies or a bearer token (RSC + route handlers). */
 export async function getSession(): Promise<SessionPayload | null> {
   const store = await cookies();
-  const token = store.get(SESSION_COOKIE)?.value;
+  let token = store.get(SESSION_COOKIE)?.value;
+  if (!token) {
+    const h = await headers();
+    token = bearerToken(h.get('authorization')) ?? undefined;
+  }
   if (!token) return null;
   return verifySessionToken(token);
 }

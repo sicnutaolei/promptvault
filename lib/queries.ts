@@ -1,7 +1,7 @@
 import { getDb } from './db';
 import { cached } from './cache';
 import type {
-  CollectionCard, CollectionRow, Paged, PromptCard, PromptDetail, PromptImage, PromptRow, PromptTile,
+  CollectionCard, CollectionRow, Paged, PromptCard, PromptDetail, PromptImage, PromptRow, PromptTile, PublicFeedItem,
 } from './types';
 
 const PAGE_SIZE = 20;
@@ -85,31 +85,44 @@ export function getPromptDetail(id: number): (PromptDetail & { publiclyVisible: 
   };
 }
 
+const MAX_FEED_LIMIT = 60;
+
+interface PublicFilter {
+  from: string;
+  clause: string;
+  args: (string | number)[];
+}
+
+/** 公开列表的 WHERE 构造，首页分页与 v1 游标共用。 */
+function buildPublicFilter(params: { q?: string; tag?: string }): PublicFilter {
+  const where: string[] = [VISIBLE_SQL];
+  const args: (string | number)[] = [];
+  const q = params.q?.trim();
+  const useFts = Boolean(q && [...q].length >= 3);
+
+  if (q) {
+    if (useFts) {
+      where.push('prompt_search MATCH ?');
+      args.push(ftsPhrase(q));
+    } else {
+      where.push('(p.title LIKE ? OR p.positive_prompt LIKE ? OR p.negative_prompt LIKE ? OR EXISTS (SELECT 1 FROM prompt_tags ptq JOIN tags tq ON tq.id = ptq.tag_id WHERE ptq.prompt_id = p.id AND tq.name LIKE ?))');
+      const like = `%${q}%`;
+      args.push(like, like, like, like);
+    }
+  }
+  if (params.tag) {
+    where.push('EXISTS (SELECT 1 FROM prompt_tags ptf JOIN tags tf ON tf.id = ptf.tag_id WHERE ptf.prompt_id = p.id AND tf.name = ?)');
+    args.push(params.tag);
+  }
+  const from = useFts ? 'prompt_search JOIN prompts p ON p.id = prompt_search.rowid' : 'prompts p';
+  return { from, clause: where.join(' AND '), args };
+}
+
 export function listPublicPrompts(params: { q?: string; tag?: string; page?: number }): Paged<PromptTile> {
   const cacheKey = `public-prompts:${JSON.stringify([params.q || '', params.tag || '', params.page || 1])}`;
   return cached(cacheKey, () => {
     const db = getDb();
-    const where: string[] = [VISIBLE_SQL];
-    const args: (string | number)[] = [];
-    const useFts = Boolean(params.q && [...params.q].length >= 3);
-
-    if (params.q) {
-      if (useFts) {
-        where.push('prompt_search MATCH ?');
-        args.push(ftsPhrase(params.q));
-      } else {
-        where.push('(p.title LIKE ? OR p.positive_prompt LIKE ? OR p.negative_prompt LIKE ? OR EXISTS (SELECT 1 FROM prompt_tags ptq JOIN tags tq ON tq.id = ptq.tag_id WHERE ptq.prompt_id = p.id AND tq.name LIKE ?))');
-        const like = `%${params.q}%`;
-        args.push(like, like, like, like);
-      }
-    }
-    if (params.tag) {
-      where.push('EXISTS (SELECT 1 FROM prompt_tags ptf JOIN tags tf ON tf.id = ptf.tag_id WHERE ptf.prompt_id = p.id AND tf.name = ?)');
-      args.push(params.tag);
-    }
-
-    const from = useFts ? 'prompt_search JOIN prompts p ON p.id = prompt_search.rowid' : 'prompts p';
-    const clause = where.join(' AND ');
+    const { from, clause, args } = buildPublicFilter(params);
     const total = (db.prepare(`SELECT COUNT(*) AS n FROM ${from} WHERE ${clause}`).get(...args) as { n: number }).n;
     const totalPages = Math.max(1, Math.ceil(total / PUBLIC_PAGE_SIZE));
     const page = Math.min(Math.max(1, params.page || 1), totalPages);
@@ -118,6 +131,58 @@ export function listPublicPrompts(params: { q?: string; tag?: string; page?: num
       .all(...args, PUBLIC_PAGE_SIZE, (page - 1) * PUBLIC_PAGE_SIZE) as PromptTile[];
     return { items, page, pageSize: PUBLIC_PAGE_SIZE, total, totalPages };
   });
+}
+
+export interface FeedCursor {
+  updated_at: string;
+  id: number;
+}
+
+export function encodeFeedCursor(item: { updated_at: string; id: number }): string {
+  return Buffer.from(`${item.updated_at}|${item.id}`, 'utf8').toString('base64url');
+}
+
+export function decodeFeedCursor(cursor: string): FeedCursor | null {
+  try {
+    const raw = Buffer.from(cursor, 'base64url').toString('utf8');
+    const idx = raw.lastIndexOf('|');
+    if (idx <= 0) return null;
+    const updated_at = raw.slice(0, idx);
+    const id = Number(raw.slice(idx + 1));
+    if (!updated_at || !Number.isInteger(id) || id <= 0) return null;
+    return { updated_at, id };
+  } catch {
+    return null;
+  }
+}
+
+/** 原生端用的游标分页：按 updated_at + id 稳定向前推进，不依赖 OFFSET。 */
+export function listPublicPromptsFeed(params: {
+  limit?: number;
+  cursor?: FeedCursor | null;
+  q?: string;
+  tag?: string;
+}): { items: PublicFeedItem[]; nextCursor: string | null } {
+  const db = getDb();
+  const limit = Math.min(Math.max(1, Math.trunc(params.limit ?? 24)), MAX_FEED_LIMIT);
+  const { from, clause, args } = buildPublicFilter(params);
+  const where = [clause];
+  const bind = [...args];
+  if (params.cursor) {
+    where.push('(p.updated_at < ? OR (p.updated_at = ? AND p.id < ?))');
+    bind.push(params.cursor.updated_at, params.cursor.updated_at, params.cursor.id);
+  }
+  const rows = db
+    .prepare(`SELECT ${TILE_FIELDS} FROM ${from} WHERE ${where.join(' AND ')} ORDER BY p.updated_at DESC, p.id DESC LIMIT ?`)
+    .all(...bind, limit + 1) as PromptTile[];
+  const hasMore = rows.length > limit;
+  const items = rows.slice(0, limit);
+  const tagMap = tagsByPrompt(items.map((i) => i.id));
+  const nextCursor = hasMore && items.length ? encodeFeedCursor(items[items.length - 1]) : null;
+  return {
+    items: items.map((item) => ({ ...item, tags: tagMap.get(item.id) || [] })),
+    nextCursor,
+  };
 }
 
 export function listPublicPromptEntries(limit = 5000): { id: number; updated_at: string }[] {

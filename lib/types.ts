@@ -64,6 +64,11 @@ export interface PromptTile {
   updated_at: string;
 }
 
+/** 原生端列表项：轻量卡片 + 标签。 */
+export interface PublicFeedItem extends PromptTile {
+  tags: string[];
+}
+
 export interface PromptDetail extends PromptRow {
   images: PromptImage[];
   tags: string[];
