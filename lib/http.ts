@@ -10,6 +10,11 @@ export function jsonOk(data: Record<string, unknown> = {}, status = 200) {
   return NextResponse.json({ ok: true, ...data }, { status });
 }
 
+/** v1 接口的结构化错误：保留 `error` 字符串，同时给出可编程的 `code`。 */
+export function apiError(code: string, message: string, status = 400) {
+  return NextResponse.json({ ok: false, code, error: message }, { status });
+}
+
 /** Returns the admin session, or a 401 response to return directly. */
 export async function guardAdmin(): Promise<{ session: SessionPayload } | { response: NextResponse }> {
   const session = await getSession();

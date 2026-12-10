@@ -5,5 +5,9 @@ export async function register() {
     const { getDb, getSessionSecret } = await import('./lib/db');
     getDb();
     getSessionSecret();
+
+    // 每日 WebDAV 备份调度（配置在后台「设置 → 自动备份」）
+    const { startBackupScheduler } = await import('./lib/backup/scheduler');
+    startBackupScheduler();
   }
 }

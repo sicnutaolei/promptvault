@@ -56,6 +56,31 @@ export const siteSettingsSchema = z.object({
   slogan: z.string().trim().min(1, 'Slogan 不能为空').max(200, 'Slogan 最多 200 字'),
 });
 
+export const backupSettingsSchema = z.object({
+  enabled: z.boolean().optional(),
+  url: z.string().trim().min(1, 'WebDAV 地址必填').max(500).url('WebDAV 地址格式不正确').optional(),
+  username: z.string().trim().max(200).optional(),
+  password: z.string().max(500).optional(),
+  remoteDir: z.string().trim().max(300).optional(),
+  hour: z.number().int().min(0).max(23).optional(),
+  minute: z.number().int().min(0).max(59).optional(),
+  timezone: z.string().trim().max(64).optional(),
+  keep: z.number().int().min(1, '至少保留 1 份').max(30, '最多保留 30 份').optional(),
+});
+
+export const backupTestSchema = z.object({
+  url: z.string().trim().min(1).max(500).url('WebDAV 地址格式不正确').optional(),
+  username: z.string().trim().max(200).optional(),
+  password: z.string().max(500).optional(),
+  remoteDir: z.string().trim().max(300).optional(),
+});
+
+export const tokenRequestSchema = z.object({
+  username: z.string().trim().min(1).max(64),
+  password: z.string().min(1).max(200),
+  deviceName: z.string().trim().max(80).optional(),
+});
+
 export function firstError(error: z.ZodError): string {
   return error.issues[0]?.message || '参数不合法';
 }
