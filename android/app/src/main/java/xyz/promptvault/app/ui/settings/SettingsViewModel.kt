@@ -1,28 +1,39 @@
 package xyz.promptvault.app.ui.settings
 
-import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import xyz.promptvault.app.data.AppSettings
 import xyz.promptvault.app.data.PromptRepository
+import xyz.promptvault.app.data.ServerProfile
 import xyz.promptvault.app.data.SettingsRepository
 import xyz.promptvault.app.data.ThemeMode
 
+data class SettingsUiState(
+    val settings: AppSettings = AppSettings(),
+    val activeServer: ServerProfile? = null,
+)
+
 class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
-    private val promptRepository: PromptRepository,
+    promptRepository: PromptRepository,
 ) : ViewModel() {
 
-    val settings = settingsRepository.settings
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
+    private val _state = MutableStateFlow(SettingsUiState())
+    val state: StateFlow<SettingsUiState> = _state.asStateFlow()
 
-    val count = promptRepository.observePrompts(query = "", tag = "")
-        .map { it.size }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    init {
+        viewModelScope.launch {
+            combine(settingsRepository.settings, promptRepository.activeServer) { settings, server ->
+                SettingsUiState(settings = settings, activeServer = server)
+            }.collect { snapshot -> _state.update { snapshot } }
+        }
+    }
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { settingsRepository.setThemeMode(mode) }
@@ -31,8 +42,4 @@ class SettingsViewModel(
     fun setDynamicColor(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setDynamicColor(enabled) }
     }
-
-    suspend fun export(uri: Uri): Int = promptRepository.export(uri)
-
-    suspend fun importBackup(uri: Uri): Int = promptRepository.importBackup(uri)
 }

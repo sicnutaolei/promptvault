@@ -105,7 +105,12 @@ docker compose up -d
 
 ## Android 客户端
 
-`android/` 是纯本地的 Android 16 原生应用，**不连服务器、不申请网络权限**，与站点数据不互通（靠 zip 备份迁移）。技术栈为 Kotlin + Jetpack Compose + Material 3 + Room + DataStore，包由 GitHub Actions 自动构建，产物在 Actions 运行页的 Artifacts 里下载。
+`android/` 是 Android 16 原生客户端，定位是**可切换服务器的壳子**：不内置服务器地址，添加任意实现了 `/api/v1` 的 PromptVault 站点即可浏览，多台服务器之间可随时切换，登录状态各自独立（Bearer token 存本机）。
+
+- 只读：列表、搜索、标签筛选、游标分页、详情、复制与分享；写操作走站点后台。
+- 提示词不在本机落地，切换服务器即换数据源。
+- 技术栈：Kotlin 2.1 + Jetpack Compose + Material 3 + Navigation + DataStore + OkHttp + Coil。
+- 由 GitHub Actions 自动构建，产物在 Actions 运行页的 Artifacts 里下载。
 
 详见 [`android/README.md`](./android/README.md)。
 

@@ -1,57 +1,107 @@
 package xyz.promptvault.app.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.toRoute
-import kotlinx.serialization.Serializable
+import androidx.navigation.navArgument
 import xyz.promptvault.app.di.AppContainer
 import xyz.promptvault.app.ui.detail.DetailScreen
-import xyz.promptvault.app.ui.edit.EditScreen
+import xyz.promptvault.app.ui.detail.DetailViewModel
 import xyz.promptvault.app.ui.home.HomeScreen
+import xyz.promptvault.app.ui.home.HomeViewModel
+import xyz.promptvault.app.ui.servers.ServersScreen
+import xyz.promptvault.app.ui.servers.ServersViewModel
 import xyz.promptvault.app.ui.settings.SettingsScreen
+import xyz.promptvault.app.ui.settings.SettingsViewModel
 
-@Serializable
-object HomeRoute
+private object Routes {
+    const val HOME = "home"
+    const val DETAIL = "detail/{id}"
+    const val SERVERS = "servers"
+    const val SETTINGS = "settings"
 
-@Serializable
-data class DetailRoute(val id: Long)
+    fun detail(id: Long) = "detail/$id"
+}
 
-@Serializable
-data class EditRoute(val id: Long = 0L)
-
-@Serializable
-object SettingsRoute
-
+/**
+ * 单 Activity + Compose 导航。
+ * 首页永远存在，未连接服务器时首页显示空态引导，而不是替换掉整个导航栈。
+ */
 @Composable
 fun PromptVaultRoot(container: AppContainer) {
     val navController = rememberNavController()
-    NavHost(navController = navController, startDestination = HomeRoute) {
-        composable<HomeRoute> {
+
+    NavHost(navController = navController, startDestination = Routes.HOME) {
+        composable(Routes.HOME) {
+            val vm: HomeViewModel = viewModel(
+                factory = containerViewModelFactory { HomeViewModel(it.promptRepository) },
+            )
+            val state by vm.state.collectAsStateWithLifecycle()
             HomeScreen(
-                onCreate = { navController.navigate(EditRoute()) },
-                onOpenPrompt = { id -> navController.navigate(DetailRoute(id)) },
-                onOpenSettings = { navController.navigate(SettingsRoute) },
+                state = state,
+                onQueryChange = vm::onQueryChange,
+                onTagSelect = vm::onTagSelect,
+                onRefresh = vm::refresh,
+                onLoadMore = vm::loadMore,
+                onOpenPrompt = { id -> navController.navigate(Routes.detail(id)) },
+                onOpenServers = { navController.navigate(Routes.SERVERS) },
+                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
             )
         }
-        composable<DetailRoute> { entry ->
-            val route = entry.toRoute<DetailRoute>()
+
+        composable(
+            route = Routes.DETAIL,
+            arguments = listOf(navArgument("id") { type = NavType.LongType }),
+        ) { entry ->
+            val promptId = entry.arguments?.getLong("id") ?: 0L
+            val vm: DetailViewModel = viewModel(
+                key = "detail-$promptId",
+                factory = containerViewModelFactory { DetailViewModel(it.promptRepository, promptId) },
+            )
+            val state by vm.state.collectAsStateWithLifecycle()
             DetailScreen(
-                promptId = route.id,
+                state = state,
                 onBack = { navController.popBackStack() },
-                onEdit = { navController.navigate(EditRoute(route.id)) },
+                onRetry = vm::load,
             )
         }
-        composable<EditRoute> { entry ->
-            val route = entry.toRoute<EditRoute>()
-            EditScreen(
-                promptId = route.id,
-                onDone = { navController.popBackStack() },
+
+        composable(Routes.SERVERS) {
+            val vm: ServersViewModel = viewModel(
+                factory = containerViewModelFactory { ServersViewModel(it.promptRepository) },
+            )
+            val state by vm.state.collectAsStateWithLifecycle()
+            ServersScreen(
+                state = state,
+                onBack = { navController.popBackStack() },
+                onAdd = vm::addServer,
+                onActivate = vm::activate,
+                onRemove = vm::remove,
+                onLogin = vm::login,
+                onLogout = vm::logout,
+                onNoticeShown = vm::consumeNotice,
             )
         }
-        composable<SettingsRoute> {
-            SettingsScreen(onBack = { navController.popBackStack() })
+
+        composable(Routes.SETTINGS) {
+            val vm: SettingsViewModel = viewModel(
+                factory = containerViewModelFactory {
+                    SettingsViewModel(it.settingsRepository, it.promptRepository)
+                },
+            )
+            val state by vm.state.collectAsStateWithLifecycle()
+            SettingsScreen(
+                state = state,
+                onBack = { navController.popBackStack() },
+                onThemeMode = vm::setThemeMode,
+                onDynamicColor = vm::setDynamicColor,
+                onOpenServers = { navController.navigate(Routes.SERVERS) },
+            )
         }
     }
 }

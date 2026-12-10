@@ -1,8 +1,9 @@
 node_modules
 .next
 out
-data
-data-dev
+# 只忽略仓库根的数据目录；不要写成 data，否则 Android 的 Kotlin data 包会被一起忽略
+/data
+/data-dev
 *.log
 .env*.local
 next-env.d.ts

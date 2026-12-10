@@ -1,8 +1,3 @@
-# 保留 Room 生成的实现类与序列化器
--keep class * extends androidx.room.RoomDatabase
--keep @androidx.room.Entity class *
--dontwarn androidx.room.paging.**
-
 # kotlinx.serialization：保留生成的 serializer
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.**
@@ -12,6 +7,13 @@
 -keepclasseswithmembers class * {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# OkHttp
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
 
 # Coil
 -dontwarn coil.**
