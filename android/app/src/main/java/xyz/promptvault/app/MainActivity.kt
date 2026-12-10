@@ -6,18 +6,25 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import xyz.promptvault.app.data.AppSettings
 import xyz.promptvault.app.data.ThemeMode
+import xyz.promptvault.app.diag.CrashReporter
 import xyz.promptvault.app.ui.PromptVaultRoot
+import xyz.promptvault.app.ui.diag.CrashDialog
 import xyz.promptvault.app.ui.theme.PromptVaultTheme
 
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        CrashReporter.mark(this, "activity:onCreate")
         val container = (application as PromptVaultApp).container
+        CrashReporter.mark(this, "activity:setContent")
         setContent {
             val settings by container.settingsRepository.settings
                 .collectAsStateWithLifecycle(initialValue = AppSettings())
@@ -27,8 +34,15 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
                 ThemeMode.SYSTEM -> systemDark
             }
+            var crash by remember { mutableStateOf(CrashReporter.readLast(this)) }
             PromptVaultTheme(darkTheme = darkTheme, dynamicColor = settings.dynamicColor) {
                 PromptVaultRoot(container)
+            }
+            crash?.let { text ->
+                CrashDialog(text = text, onDismiss = {
+                    CrashReporter.clear(this)
+                    crash = null
+                })
             }
         }
     }

@@ -1,7 +1,9 @@
 package xyz.promptvault.app.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -10,6 +12,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import xyz.promptvault.app.di.AppContainer
+import xyz.promptvault.app.diag.CrashReporter
 import xyz.promptvault.app.ui.detail.DetailScreen
 import xyz.promptvault.app.ui.detail.DetailViewModel
 import xyz.promptvault.app.ui.home.HomeScreen
@@ -35,11 +38,15 @@ private object Routes {
 @Composable
 fun PromptVaultRoot(container: AppContainer) {
     val navController = rememberNavController()
+    val context = LocalContext.current
+
+    LaunchedEffect(Unit) { CrashReporter.mark(context, "route:${Routes.HOME}") }
 
     NavHost(navController = navController, startDestination = Routes.HOME) {
         composable(Routes.HOME) {
+            LaunchedEffect(Unit) { CrashReporter.mark(context, "compose:home ready") }
             val vm: HomeViewModel = viewModel(
-                factory = containerViewModelFactory { HomeViewModel(it.promptRepository) },
+                factory = containerViewModelFactory(container) { HomeViewModel(it.promptRepository) },
             )
             val state by vm.state.collectAsStateWithLifecycle()
             HomeScreen(
@@ -61,7 +68,7 @@ fun PromptVaultRoot(container: AppContainer) {
             val promptId = entry.arguments?.getLong("id") ?: 0L
             val vm: DetailViewModel = viewModel(
                 key = "detail-$promptId",
-                factory = containerViewModelFactory { DetailViewModel(it.promptRepository, promptId) },
+                factory = containerViewModelFactory(container) { DetailViewModel(it.promptRepository, promptId) },
             )
             val state by vm.state.collectAsStateWithLifecycle()
             DetailScreen(
@@ -73,7 +80,7 @@ fun PromptVaultRoot(container: AppContainer) {
 
         composable(Routes.SERVERS) {
             val vm: ServersViewModel = viewModel(
-                factory = containerViewModelFactory { ServersViewModel(it.promptRepository) },
+                factory = containerViewModelFactory(container) { ServersViewModel(it.promptRepository) },
             )
             val state by vm.state.collectAsStateWithLifecycle()
             ServersScreen(
@@ -90,7 +97,7 @@ fun PromptVaultRoot(container: AppContainer) {
 
         composable(Routes.SETTINGS) {
             val vm: SettingsViewModel = viewModel(
-                factory = containerViewModelFactory {
+                factory = containerViewModelFactory(container) {
                     SettingsViewModel(it.settingsRepository, it.promptRepository)
                 },
             )
