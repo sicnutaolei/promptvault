@@ -103,6 +103,12 @@ docker compose up -d
 - `getSession()` 同时认 Cookie 与 Bearer，因此 `/api/admin/*` 对原生端也可直接调用。
 - 字段、错误码、游标分页与版本策略见 [`API设计.md`](./API设计.md)。
 
+## Android 客户端
+
+`android/` 是纯本地的 Android 16 原生应用，**不连服务器、不申请网络权限**，与站点数据不互通（靠 zip 备份迁移）。技术栈为 Kotlin + Jetpack Compose + Material 3 + Room + DataStore，包由 GitHub Actions 自动构建，产物在 Actions 运行页的 Artifacts 里下载。
+
+详见 [`android/README.md`](./android/README.md)。
+
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
@@ -207,6 +213,8 @@ lib/
   validators.ts      # zod 入参校验
   backup/            # tar 打包、WebDAV、配置加密、调度
 scripts/backup.sh
+android/             # 纯本地 Android App（Compose + Room），由 GitHub Actions 构建
+.github/workflows/   # android.yml：推送 android/** 即自动出 APK
 Dockerfile / docker-compose.yml / next.config.ts
 ```
 

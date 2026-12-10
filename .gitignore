@@ -10,3 +10,13 @@ backup-*.tar.gz
 *.tsbuildinfo
 docker-compose.override.yml
 .env
+
+# Android
+android/.gradle
+android/build
+android/app/build
+android/local.properties
+android/.idea
+android/*.iml
+android/app/schemas
+android/.cxx
