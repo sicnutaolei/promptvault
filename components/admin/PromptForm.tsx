@@ -3,6 +3,8 @@
 import { useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
 import type { PromptDetail, PromptImage } from '@/lib/types';
+import { firstError, promptSchema } from '@/lib/validators';
+import { readV1Error, type V1PromptWriteInput } from '@/lib/v1-types';
 import { deleteUpload, uploadImage } from './upload';
 
 export type ImageInput = { role: 'example' | 'reference' | 'generated'; filePath: string; thumbPath: string };
@@ -24,13 +26,16 @@ export default function PromptForm({ mode, initial }: { mode: 'create' | 'edit';
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string[] | undefined>>({});
   const fileRefs = {
     example: useRef<HTMLInputElement>(null),
     reference: useRef<HTMLInputElement>(null),
     generated: useRef<HTMLInputElement>(null),
   };
-  // 已在数据库里的图片：移除只改表单，等 PATCH 成功后才由 updatePrompt 删文件。
+  // 已在数据库里的图片：移除只改表单，等 PUT 成功后才由 updatePrompt 删文件。
   const savedPaths = useRef(new Set((initial?.images || []).map((i: PromptImage) => i.file_path)));
+
+  const fe = (key: string) => fieldErrors[key]?.[0];
 
   async function addFiles(role: ImageInput['role'], files: FileList) {
     setErr(''); setBusy(true);
@@ -55,7 +60,8 @@ export default function PromptForm({ mode, initial }: { mode: 'create' | 'edit';
     setErr('');
     // 本次新上传、尚未入库的图可以立刻删；已有图留到保存成功再删，取消编辑时不会把线上图片弄坏。
     if (!savedPaths.current.has(img.filePath)) {
-      try { await deleteUpload(img.filePath, img.thumbPath); } catch { /* 交给孤儿清理 */ }
+      try { await deleteUpload(img.filePath, img.thumbPath); }
+      catch (e) { setErr(e instanceof Error ? e.message : '删除上传文件失败'); return; }
     } else {
       setMsg('已从表单移除，保存后才会删除原图');
     }
@@ -64,28 +70,59 @@ export default function PromptForm({ mode, initial }: { mode: 'create' | 'edit';
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    setErr(''); setMsg('');
-    if (!title.trim()) { setErr('标题必填'); return; }
-    if (!positive.trim()) { setErr('正向提示词必填'); return; }
+    if (busy) return;
+    setErr(''); setMsg(''); setFieldErrors({});
+
+    const body: V1PromptWriteInput = {
+      title: title.trim(),
+      positive_prompt: positive,
+      negative_prompt: negative || null,
+      source_url: sourceUrl || null,
+      notes: notes || null,
+      visibility,
+      tags: Array.from(new Set(tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean))),
+      images,
+    };
+    // PUT 是全量语义：界面已不再编辑的旧字段必须原样回传，否则会被写成 NULL。
+    if (initial) {
+      body.type = initial.type;
+      body.model = initial.model;
+      body.sampler = initial.sampler;
+      body.steps = initial.steps;
+      body.cfg_scale = initial.cfg_scale;
+      body.seed = initial.seed;
+      body.width = initial.width;
+      body.height = initial.height;
+      body.lora = initial.lora;
+    }
+
+    const parsed = promptSchema.safeParse(body);
+    if (!parsed.success) {
+      setErr(firstError(parsed.error));
+      setFieldErrors(parsed.error.flatten().fieldErrors);
+      return;
+    }
+
     setBusy(true);
     try {
-      const body = {
-        title: title.trim(),
-        positive_prompt: positive,
-        negative_prompt: negative || null,
-        source_url: sourceUrl || null,
-        notes: notes || null,
-        visibility,
-        tags: Array.from(new Set(tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean))),
-        images,
-      };
-      const res = await fetch(mode === 'edit' ? `/api/admin/prompts/${initial!.id}` : '/api/admin/prompts', {
-        method: mode === 'edit' ? 'PATCH' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || '保存失败');
+      const res = mode === 'edit'
+        ? await fetch(`/api/v1/prompts/${initial!.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        : await fetch('/api/v1/prompts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      const data: unknown = await res.json().catch(() => null);
+      if (!res.ok) {
+        const failure = readV1Error(data);
+        setErr(failure.error);
+        if (failure.fields) setFieldErrors(failure.fields);
+        return;
+      }
       router.push('/admin/prompts');
       router.refresh();
     } catch (e2) { setErr(e2 instanceof Error ? e2.message : '保存失败'); }
@@ -108,6 +145,7 @@ export default function PromptForm({ mode, initial }: { mode: 'create' | 'edit';
         <div className="sm:col-span-2">
           <label className="pv-label" htmlFor="title">标题 *</label>
           <input id="title" className="pv-input" value={title} onChange={(e) => setTitle(e.target.value)} required />
+          {fe('title') ? <p className="mt-1 text-[11.5px] text-[#b4546a]">{fe('title')}</p> : null}
         </div>
         <div>
           <label className="pv-label" htmlFor="vis">可见性</label>
@@ -115,26 +153,32 @@ export default function PromptForm({ mode, initial }: { mode: 'create' | 'edit';
             <option value="public">公开（首页展示）</option>
             <option value="private">私有（仅后台可见）</option>
           </select>
+          {fe('visibility') ? <p className="mt-1 text-[11.5px] text-[#b4546a]">{fe('visibility')}</p> : null}
         </div>
         <div>
           <label className="pv-label" htmlFor="tags">标签（逗号分隔）</label>
           <input id="tags" className="pv-input" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="portrait, cinematic, 赛博朋克" />
+          {fe('tags') ? <p className="mt-1 text-[11.5px] text-[#b4546a]">{fe('tags')}</p> : null}
         </div>
         <div className="sm:col-span-2">
           <label className="pv-label" htmlFor="pos">正向提示词 *</label>
           <textarea id="pos" className="pv-input min-h-[120px]" value={positive} onChange={(e) => setPositive(e.target.value)} required />
+          {fe('positive_prompt') ? <p className="mt-1 text-[11.5px] text-[#b4546a]">{fe('positive_prompt')}</p> : null}
         </div>
         <div className="sm:col-span-2">
           <label className="pv-label" htmlFor="neg">负向提示词</label>
           <textarea id="neg" className="pv-input min-h-[80px]" value={negative} onChange={(e) => setNegative(e.target.value)} />
+          {fe('negative_prompt') ? <p className="mt-1 text-[11.5px] text-[#b4546a]">{fe('negative_prompt')}</p> : null}
         </div>
         <div className="sm:col-span-2">
           <label className="pv-label" htmlFor="src">来源链接</label>
           <input id="src" className="pv-input" value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="https://…" />
+          {fe('source_url') ? <p className="mt-1 text-[11.5px] text-[#b4546a]">{fe('source_url')}</p> : null}
         </div>
         <div className="sm:col-span-2">
           <label className="pv-label" htmlFor="notes">备注</label>
           <textarea id="notes" className="pv-input min-h-[80px]" value={notes} onChange={(e) => setNotes(e.target.value)} />
+          {fe('notes') ? <p className="mt-1 text-[11.5px] text-[#b4546a]">{fe('notes')}</p> : null}
         </div>
       </div>
 
@@ -142,6 +186,7 @@ export default function PromptForm({ mode, initial }: { mode: 'create' | 'edit';
         <div>
           <h2 className="text-[13px] font-medium text-[#6b7789]">图片（{images.length}）</h2>
           <p className="mt-1 text-[11.5px] text-[#98a3b3]">图片均为可选，不上传也能保存。支持 jpg / png / webp，单张不超过 {process.env.NEXT_PUBLIC_UPLOAD_MAX_MB || '10'} MB。已有图片在保存成功后才会删除原文件。</p>
+          {fe('images') ? <p className="mt-1 text-[11.5px] text-[#b4546a]">{fe('images')}</p> : null}
         </div>
         {(['example', 'reference', 'generated'] as const).map((role) => (
           <div key={role} className="rounded-xl border border-[#ebeff5] p-3">

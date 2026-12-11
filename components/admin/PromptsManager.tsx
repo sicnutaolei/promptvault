@@ -1,18 +1,22 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import type { Paged, PromptCard } from '@/lib/types';
 import { mediaUrl } from '@/lib/urls';
+import { readV1Error } from '@/lib/v1-types';
 
 type Data = Paged<PromptCard>;
 
 export default function PromptsManager() {
+  const router = useRouter();
   const [data, setData] = useState<Data | null>(null);
   const [q, setQ] = useState('');
   const [visibility, setVisibility] = useState('');
   const [page, setPage] = useState(1);
   const [err, setErr] = useState('');
+  const [removingId, setRemovingId] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     const sp = new URLSearchParams();
@@ -30,9 +34,19 @@ export default function PromptsManager() {
 
   async function remove(p: PromptCard) {
     if (!confirm(`删除提示词「${p.title}」？关联图片文件会一起删除。`)) return;
-    const res = await fetch(`/api/admin/prompts/${p.id}`, { method: 'DELETE' });
-    if (res.ok) load();
-    else setErr('删除失败');
+    setErr('');
+    setRemovingId(p.id);
+    try {
+      const res = await fetch(`/api/v1/prompts/${p.id}`, { method: 'DELETE' });
+      const body: unknown = await res.json().catch(() => null);
+      if (!res.ok) { setErr(readV1Error(body).error); return; }
+      router.refresh();
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '删除失败');
+    } finally {
+      setRemovingId(null);
+    }
   }
 
   return (
@@ -73,7 +87,9 @@ export default function PromptsManager() {
               <div className="flex gap-1.5">
                 <Link href={`/p/${p.id}`} className="pv-btn px-2 py-1 text-[11.5px]">查看</Link>
                 <Link href={`/admin/prompts/${p.id}/edit`} className="pv-btn px-2 py-1 text-[11.5px]">编辑</Link>
-                <button onClick={() => remove(p)} className="pv-btn pv-btn-danger px-2 py-1 text-[11.5px]">删除</button>
+                <button onClick={() => remove(p)} disabled={removingId === p.id} className="pv-btn pv-btn-danger px-2 py-1 text-[11.5px]">
+                  {removingId === p.id ? '删除中…' : '删除'}
+                </button>
               </div>
             </div>
           ))}
