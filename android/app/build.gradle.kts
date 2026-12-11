@@ -15,8 +15,8 @@ android {
         applicationId = "xyz.promptvault.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.2.0"
     }
 
     // 仓库内 debug.keystore 是公开的调试签名，只为让 CI 产物可以覆盖安装（换了签名就必须先卸载）。
