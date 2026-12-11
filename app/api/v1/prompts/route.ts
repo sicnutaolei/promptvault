@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
+import { getSession, isSameOrigin } from '@/lib/auth';
 import { apiError } from '@/lib/http';
-import { decodeFeedCursor, listPublicPromptsFeed } from '@/lib/queries';
+import { createPrompt } from '@/lib/mutations';
+import { decodeFeedCursor, getPromptDetail, listPublicPromptsFeed } from '@/lib/queries';
+import { promptSchema } from '@/lib/validators';
 import { mediaUrl } from '@/lib/urls';
+import { badJson, forbidden, noStore, toV1Prompt, unauthorized, validationFailed } from '../_lib/v1';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -36,4 +40,29 @@ export async function GET(req: Request) {
     },
     { headers: { 'Cache-Control': 'public, max-age=10, stale-while-revalidate=30' } },
   );
+}
+
+/**
+ * 新建提示词。请求体字段与 `promptSchema` / SQL 列名一致（snake_case），响应为 v1 camelCase 资源。
+ * 写操作需要登录；Web 用 Cookie，原生端用 Bearer，二者都由 getSession() 统一识别。
+ */
+export async function POST(req: Request) {
+  if (!isSameOrigin(req)) return forbidden();
+  const session = await getSession();
+  if (!session) return unauthorized();
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return badJson();
+  }
+
+  const parsed = promptSchema.safeParse(body);
+  if (!parsed.success) return validationFailed(parsed.error);
+
+  const created = createPrompt(parsed.data);
+  const detail = getPromptDetail(created.id);
+  if (!detail) return apiError('INTERNAL_ERROR', '创建成功但读取失败', 500);
+  return noStore({ prompt: toV1Prompt(detail) }, 201);
 }
