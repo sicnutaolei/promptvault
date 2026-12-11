@@ -12,8 +12,9 @@ PromptVault 的原生 Android 客户端：**可切换任意兼容服务器的壳
 | 登录 | `POST /api/v1/auth/token` 换 7 天 Bearer token，退出即清空 |
 | 浏览 | 公开列表、关键词搜索、标签筛选、游标分页无限滚动 |
 | 详情 | 图片翻页、参数表、正向/负向提示词复制、系统分享、网页打开 `/p/{id}` |
+| 写入 | 登录后可新建、编辑、删除（`POST /api/v1/prompts`、`PUT`/`DELETE /api/v1/prompts/{id}`），400 的字段级错误直接标在对应输入框 |
 | 外观 | 深/浅/跟随系统、动态取色 |
-| 不提供 | 新建/编辑/删除提示词（v1 目前只读，写操作走站点后台） |
+| 不提供 | 上传图片（v1 没有上传接口；编辑时省略 `images` 字段，服务端保留现有图片） |
 
 ## 技术栈与选型
 
@@ -35,7 +36,7 @@ android/
 │   ├── java/xyz/promptvault/app/
 │   │   ├── data/            # DTO、RemoteApi、ServerStore、仓库、模型
 │   │   ├── di/              # AppContainer：手写依赖注入
-│   │   └── ui/              # home / detail / servers / settings / common / theme
+│   │   └── ui/              # home / detail / editor / servers / settings / common / theme
 │   ├── res/                 # 图标、主题、字符串
 │   └── AndroidManifest.xml  # INTERNET 权限，允许 http 明文（自托管常见）
 └── gradle/libs.versions.toml
@@ -45,8 +46,9 @@ android/
 
 - **地址规范化**：`ServerUrls.normalize` 补协议、去尾斜杠、剥掉 `/api/v1`，统一以站点根为 `baseUrl`；接口路径由客户端拼。
 - **兼容性判定**：只有 `GET /api/v1/meta` 能解析出 `api.version` 才收下这台服务器，同时读出站点名、features 与分页上限。
-- **错误处理**：`ApiException(code, message)` 统一承载 `VALIDATION_ERROR / UNAUTHORIZED / NOT_FOUND / RATE_LIMITED / NETWORK`，界面直接展示服务端文案。
-- **鉴权**：匿名可读公开内容；登录后请求自动带 `Authorization: Bearer`；token 过期按未登录处理并引导重新登录。
+- **错误处理**：`ApiException(code, message, fields)` 统一承载 `VALIDATION_ERROR / UNAUTHORIZED / NOT_FOUND / RATE_LIMITED / NETWORK`，界面直接展示服务端文案，400 的 `fields` 落到对应输入框。
+- **鉴权**：匿名可读公开内容；登录后请求自动带 `Authorization: Bearer`；token 过期按未登录处理并引导重新登录。写操作先在本地判一次登录态。
+- **写入**：`PUT` 是全量语义，界面不编辑的旧字段（模型、采样器、步数等）从详情原样回传；请求体不带 `images`，服务端保留现有图片。保存/删除成功后不拼本地列表，而是让上一页重新向服务器取数。
 - **资源地址**：服务端返回 `/media/...` 相对路径，客户端统一补成绝对 URL 再交给 Coil。
 
 ## 构建

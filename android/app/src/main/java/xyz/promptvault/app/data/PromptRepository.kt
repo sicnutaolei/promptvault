@@ -100,4 +100,40 @@ class PromptRepository(
         val server = requireActive()
         return ServerUrls.promptPage(server.baseUrl, id)
     }
+
+    /** 写操作必须登录：匿名只能读。 */
+    private suspend fun requireWritable(): ServerProfile {
+        val server = requireActive()
+        if (!server.hasValidToken) throw ApiException("UNAUTHORIZED", "请先在服务器页面登录，登录后才能编辑")
+        return server
+    }
+
+    suspend fun createPrompt(draft: PromptDraft): Long = api.createPrompt(requireWritable(), draft.toRequest())
+
+    suspend fun updatePrompt(id: Long, draft: PromptDraft) {
+        api.updatePrompt(requireWritable(), id, draft.toRequest())
+    }
+
+    suspend fun deletePrompt(id: Long) {
+        api.deletePrompt(requireWritable(), id)
+    }
+
+    private fun PromptDraft.toRequest(): PromptWriteRequest = PromptWriteRequest(
+        title = title.trim(),
+        positive_prompt = positive,
+        type = type,
+        negative_prompt = negative.takeIf { it.isNotBlank() },
+        model = model,
+        sampler = sampler,
+        steps = steps,
+        cfg_scale = cfgScale,
+        seed = seed,
+        width = width,
+        height = height,
+        lora = lora,
+        source_url = sourceUrl.trim().takeIf { it.isNotBlank() },
+        notes = notes.takeIf { it.isNotBlank() },
+        visibility = visibility,
+        tags = tags(),
+    )
 }

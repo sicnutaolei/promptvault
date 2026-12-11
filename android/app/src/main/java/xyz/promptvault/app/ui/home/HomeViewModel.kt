@@ -17,6 +17,7 @@ import xyz.promptvault.app.data.TagCount
 data class HomeUiState(
     val serverName: String? = null,
     val hasServer: Boolean = false,
+    val canWrite: Boolean = false,
     val query: String = "",
     val selectedTag: String? = null,
     val tags: List<TagCount> = emptyList(),
@@ -38,7 +39,9 @@ class HomeViewModel(private val repo: PromptRepository) : ViewModel() {
     init {
         viewModelScope.launch {
             repo.activeServer.collect { server ->
-                _state.update { it.copy(serverName = server?.name, hasServer = server != null) }
+                _state.update {
+                    it.copy(serverName = server?.name, hasServer = server != null, canWrite = server?.hasValidToken == true)
+                }
                 if (server == null) {
                     loadJob?.cancel()
                     _state.update {

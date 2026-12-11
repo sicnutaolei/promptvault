@@ -62,6 +62,52 @@ data class TagCount(
     val count: Int,
 )
 
+/**
+ * 编辑器表单。界面只改文本类字段；模型/采样器/步数等旧字段不在界面里编辑，
+ * 但 PUT 是全量语义（未提供的可选字段会被写成 NULL），所以必须原样回传。
+ */
+data class PromptDraft(
+    val title: String = "",
+    val positive: String = "",
+    val negative: String = "",
+    val sourceUrl: String = "",
+    val notes: String = "",
+    val visibility: String = "public",
+    val tagsText: String = "",
+    val type: String? = null,
+    val model: String? = null,
+    val sampler: String? = null,
+    val steps: Int? = null,
+    val cfgScale: Double? = null,
+    val seed: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val lora: String? = null,
+) {
+    /** 与后台一致：逗号或中文逗号分隔，去空去重。 */
+    fun tags(): List<String> =
+        tagsText.split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+}
+
+fun PromptDetail.toDraft(): PromptDraft = PromptDraft(
+    title = title,
+    positive = positive,
+    negative = negative,
+    sourceUrl = sourceUrl.orEmpty(),
+    notes = notes.orEmpty(),
+    visibility = visibility,
+    tagsText = tags.joinToString(", "),
+    type = type,
+    model = model,
+    sampler = sampler,
+    steps = steps,
+    cfgScale = cfgScale,
+    seed = seed,
+    width = width,
+    height = height,
+    lora = lora,
+)
+
 /** 一页摘要 + 下一页游标。 */
 data class FeedPage(
     val items: List<PromptSummary>,

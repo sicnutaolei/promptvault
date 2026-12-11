@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -59,6 +60,7 @@ fun DetailScreen(
     state: DetailUiState,
     onBack: () -> Unit,
     onRetry: () -> Unit,
+    onEdit: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -87,6 +89,11 @@ fun DetailScreen(
                 actions = {
                     val detail = state.detail
                     if (detail != null) {
+                        if (state.canWrite) {
+                            IconButton(onClick = onEdit) {
+                                Icon(Icons.Default.Edit, contentDescription = "编辑")
+                            }
+                        }
                         IconButton(onClick = {
                             val text = buildString {
                                 appendLine(detail.title)

@@ -16,10 +16,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/** 服务端返回的业务错误或网络错误，UI 只认 code 与 message。 */
+/** 服务端返回的业务错误或网络错误，UI 只认 code、message 与字段级错误。 */
 class ApiException(
     val code: String,
     override val message: String,
+    val fields: Map<String, List<String>> = emptyMap(),
 ) : Exception(message)
 
 /** 服务器地址的规范化与拼接。 */
@@ -105,7 +106,7 @@ class RemoteApi {
         password: String,
     ): TokenDto {
         val body = json.encodeToString(TokenRequest.serializer(), TokenRequest(username, password))
-        val element = call(baseUrl, "/api/v1/auth/token", method = "POST", body = body)
+        val element = call(baseUrl, "/api/v1/auth/token", httpMethod = "POST", body = body)
         val token = decode<TokenDto>(element)
         if (token.token.isBlank()) throw ApiException("UNAUTHORIZED", "服务器没有返回 token")
         return token
@@ -177,6 +178,24 @@ class RemoteApi {
         return dto.items.map { TagCount(it.name, it.count) }
     }
 
+    /** 新建提示词，返回服务端分配的 id。 */
+    suspend fun createPrompt(server: ServerProfile, input: PromptWriteRequest): Long {
+        val body = json.encodeToString(PromptWriteRequest.serializer(), input)
+        val dto = decode<DetailDto>(call(server.baseUrl, "/api/v1/prompts", server = server, httpMethod = "POST", body = body))
+        return dto.prompt?.id ?: throw ApiException("BAD_RESPONSE", "服务器没有返回新建的提示词")
+    }
+
+    /** 全量更新；请求体不带 images，服务端保留现有图片。 */
+    suspend fun updatePrompt(server: ServerProfile, id: Long, input: PromptWriteRequest) {
+        val body = json.encodeToString(PromptWriteRequest.serializer(), input)
+        call(server.baseUrl, "/api/v1/prompts/$id", server = server, httpMethod = "PUT", body = body)
+    }
+
+    suspend fun deletePrompt(server: ServerProfile, id: Long) {
+        val dto = decode<DeleteDto>(call(server.baseUrl, "/api/v1/prompts/$id", server = server, httpMethod = "DELETE"))
+        if (dto.deletedId == null) throw ApiException("BAD_RESPONSE", "服务器没有确认删除")
+    }
+
     private inline fun <reified T> decode(element: JsonElement): T =
         try {
             json.decodeFromJsonElement(serializer<T>(), element)
@@ -189,7 +208,7 @@ class RemoteApi {
         path: String,
         server: ServerProfile? = null,
         params: Map<String, String> = emptyMap(),
-        method: String = "GET",
+        httpMethod: String = "GET",
         body: String? = null,
     ): JsonElement = withContext(Dispatchers.IO) {
         val rawUrl = ServerUrls.join(baseUrl, path)
@@ -203,7 +222,11 @@ class RemoteApi {
             .apply {
                 val token = server?.takeIf { it.hasValidToken }?.token
                 if (!token.isNullOrBlank()) header("Authorization", "Bearer $token")
-                if (method == "POST") post((body ?: "{}").toRequestBody(JSON_MEDIA)) else get()
+                when (httpMethod) {
+                    "GET" -> get()
+                    "DELETE" -> delete()
+                    else -> method(httpMethod, (body ?: "{}").toRequestBody(JSON_MEDIA))
+                }
             }
             .build()
 
@@ -220,6 +243,7 @@ class RemoteApi {
                 throw ApiException(
                     code = error?.code ?: "HTTP_${resp.code}",
                     message = error?.error ?: "请求失败（HTTP ${resp.code}）",
+                    fields = error?.fields.orEmpty(),
                 )
             }
             if (text.isBlank()) throw ApiException("BAD_RESPONSE", "服务器返回了空响应")

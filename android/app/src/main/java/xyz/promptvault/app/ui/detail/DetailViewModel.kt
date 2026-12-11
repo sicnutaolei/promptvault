@@ -15,6 +15,7 @@ data class DetailUiState(
     val loading: Boolean = true,
     val detail: PromptDetail? = null,
     val pageUrl: String? = null,
+    val canWrite: Boolean = false,
     val error: String? = null,
 )
 
@@ -27,6 +28,11 @@ class DetailViewModel(
     val state: StateFlow<DetailUiState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            repo.activeServer.collect { server ->
+                _state.update { it.copy(canWrite = server?.hasValidToken == true) }
+            }
+        }
         load()
     }
 

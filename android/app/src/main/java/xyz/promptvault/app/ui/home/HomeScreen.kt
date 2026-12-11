@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Search
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +59,7 @@ fun HomeScreen(
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenPrompt: (Long) -> Unit,
+    onCreate: () -> Unit,
     onOpenServers: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -99,6 +102,13 @@ fun HomeScreen(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
             )
+        },
+        floatingActionButton = {
+            if (state.hasServer && state.canWrite) {
+                FloatingActionButton(onClick = onCreate) {
+                    Icon(Icons.Default.Add, contentDescription = "新建提示词")
+                }
+            }
         },
     ) { padding ->
         if (!state.hasServer) {

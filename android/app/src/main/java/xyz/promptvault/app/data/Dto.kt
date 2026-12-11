@@ -50,6 +50,8 @@ data class ErrorDto(
     val ok: Boolean = false,
     val code: String? = null,
     val error: String? = null,
+    /** 400 时的 zod 字段级错误：`{ "title": ["标题必填"] }`。 */
+    val fields: Map<String, List<String>>? = null,
 )
 
 @Serializable
@@ -139,4 +141,35 @@ data class TagDto(
 data class TokenRequest(
     val username: String,
     val password: String,
+)
+
+/**
+ * 写接口请求体（POST /api/v1/prompts、PUT /api/v1/prompts/{id}），字段名与 API设计.md 第 5 节一致。
+ * null 字段不会被编码（Json.explicitNulls = false）。
+ * 不带 images：客户端不能上传图片，PUT 省略该字段时服务端保留现有图片。
+ */
+@Serializable
+data class PromptWriteRequest(
+    val title: String,
+    val positive_prompt: String,
+    val type: String? = null,
+    val negative_prompt: String? = null,
+    val model: String? = null,
+    val sampler: String? = null,
+    val steps: Int? = null,
+    val cfg_scale: Double? = null,
+    val seed: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val lora: String? = null,
+    val source_url: String? = null,
+    val notes: String? = null,
+    val visibility: String? = null,
+    val tags: List<String>? = null,
+)
+
+@Serializable
+data class DeleteDto(
+    val ok: Boolean = false,
+    val deletedId: Long? = null,
 )
