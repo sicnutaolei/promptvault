@@ -39,7 +39,7 @@ export default function LoginPage() {
       <form onSubmit={submit} className="pv-card space-y-4 p-6">
         <div>
           <h1 className="text-[20px] font-semibold text-[#2f3a4a]">管理员登录</h1>
-          <p className="mt-1 text-[12.5px] text-[#98a3b3]">首次启动的管理员密码见容器日志 <code className="text-[#6b7789]">docker compose logs app</code></p>
+          <p className="mt-1 text-[12.5px] text-[#98a3b3]">首次启动的初始密码在数据目录 <code className="text-[#6b7789]">.initial-admin-password</code>（0600），或由环境变量 <code className="text-[#6b7789]">ADMIN_PASSWORD</code> 指定</p>
         </div>
         <div>
           <label className="pv-label" htmlFor="u">用户名</label>

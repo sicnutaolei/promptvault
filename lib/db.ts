@@ -96,23 +96,54 @@ function ensureDirs() {
   }
 }
 
+function initialPasswordPath(): string {
+  return path.join(DATA_DIR, '.initial-admin-password');
+}
+
+/** Remove the first-run password file after the admin changes the password. */
+export function clearInitialPasswordFile(): void {
+  try {
+    fs.unlinkSync(initialPasswordPath());
+  } catch {
+    /* not present */
+  }
+}
+
 function initAdmin(db: Database.Database) {
   const row = db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number };
   if (row.n > 0) return;
   const username = process.env.ADMIN_USERNAME || 'admin';
-  const password = crypto.randomBytes(9).toString('base64url').slice(0, 12);
+  const envPassword = process.env.ADMIN_PASSWORD || '';
+  let password: string;
+  let writtenToFile = false;
+  if (envPassword.length >= 8) {
+    password = envPassword;
+  } else {
+    if (envPassword) console.warn('[INIT] ADMIN_PASSWORD 少于 8 位，已忽略并改用随机初始密码');
+    password = crypto.randomBytes(9).toString('base64url').slice(0, 12);
+    writtenToFile = true;
+  }
   const hash = bcrypt.hashSync(password, 12);
   db.prepare('INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)').run(
     username,
     hash,
     new Date().toISOString(),
   );
-  const line = '='.repeat(56);
-  console.log(`\n${line}`);
+  // 安全要求：首次初始密码只在 0600 文件或由 ADMIN_PASSWORD 提供，绝不打印到日志。
+  if (writtenToFile) {
+    const file = initialPasswordPath();
+    fs.writeFileSync(file, `${password}\n`, { mode: 0o600 });
+    try { fs.chmodSync(file, 0o600); } catch { /* best effort */ }
+  } else {
+    // 用环境变量初始化时清掉可能残留的旧密码文件，避免误导。
+    clearInitialPasswordFile();
+  }
   console.log(`[INIT] Admin username: ${username}`);
-  console.log(`[INIT] Admin password: ${password}`);
-  console.log('[INIT] 请登录后立即修改密码');
-  console.log(`${line}\n`);
+  if (writtenToFile) {
+    console.log(`[INIT] 初始密码已写入 ${initialPasswordPath()}（仅本次初始化生成，请登录后立即修改密码）`);
+  } else {
+    console.log('[INIT] 管理员已使用环境变量 ADMIN_PASSWORD 初始化，请登录后立即修改密码');
+  }
 }
 
 function initSearchIndex(db: Database.Database) {

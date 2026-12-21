@@ -51,7 +51,8 @@ export async function POST(req: Request) {
   }
   clearLoginFailures(ip);
 
-  const token = await signSession({ uid: row.id, username: row.username });
+  // v1 token 与 Web 会话共用密码指纹：改密后旧 token 立即失效。
+  const token = await signSession({ uid: row.id, username: row.username }, row.password_hash);
   const expiresAt = new Date(Date.now() + SESSION_MAX_AGE * 1000).toISOString();
   return NextResponse.json(
     {

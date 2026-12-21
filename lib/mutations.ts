@@ -5,6 +5,20 @@ import { invalidatePublicCache } from './cache';
 import { unlinkUpload } from './media';
 import type { CollectionRow, PromptRow } from './types';
 
+/** Delete a stored upload only when no remaining prompt/collection references it. */
+function unlinkIfUnused(db: ReturnType<typeof getDb>, rel: string | null | undefined): void {
+  if (!rel) return;
+  const row = db
+    .prepare(
+      `SELECT 1 FROM prompt_images WHERE file_path = ? OR thumb_path = ?
+       UNION ALL
+       SELECT 1 FROM collections WHERE cover_path = ? OR cover_thumb_path = ?
+       LIMIT 1`,
+    )
+    .get(rel, rel, rel, rel);
+  if (!row) unlinkUpload(rel);
+}
+
 export function slugify(input: string): string {
   const base = input
     .toLowerCase()
@@ -71,8 +85,8 @@ export function updateCollection(id: number, input: CollectionInput): Collection
       input.is_public === false || input.is_public === 0 ? 0 : 1,
       input.sort_order ?? current.sort_order, nowIso(), id,
     );
-  if (input.cover_path !== undefined && oldCover && oldCover !== input.cover_path) unlinkUpload(oldCover);
-  if (input.cover_thumb_path !== undefined && oldThumb && oldThumb !== input.cover_thumb_path) unlinkUpload(oldThumb);
+  if (input.cover_path !== undefined && oldCover && oldCover !== input.cover_path) unlinkIfUnused(db, oldCover);
+  if (input.cover_thumb_path !== undefined && oldThumb && oldThumb !== input.cover_thumb_path) unlinkIfUnused(db, oldThumb);
   return db.prepare('SELECT * FROM collections WHERE id = ?').get(id) as CollectionRow;
 }
 
@@ -81,8 +95,8 @@ export function deleteCollection(id: number): boolean {
   const row = db.prepare('SELECT * FROM collections WHERE id = ?').get(id) as CollectionRow | undefined;
   if (!row) return false;
   db.prepare('DELETE FROM collections WHERE id = ?').run(id);
-  unlinkUpload(row.cover_path);
-  unlinkUpload(row.cover_thumb_path);
+  unlinkIfUnused(db, row.cover_path);
+  unlinkIfUnused(db, row.cover_thumb_path);
   return true;
 }
 
@@ -210,8 +224,8 @@ export function updatePrompt(id: number, input: PromptInput): PromptRow | null {
   tx();
   for (const old of oldImages) {
     if (!keepPaths.has(old.file_path)) {
-      unlinkUpload(old.file_path);
-      unlinkUpload(old.thumb_path);
+      unlinkIfUnused(db, old.file_path);
+      unlinkIfUnused(db, old.thumb_path);
     }
   }
   invalidatePublicCache();
@@ -229,8 +243,8 @@ export function deletePrompt(id: number): boolean {
   });
   if (!tx()) return false;
   for (const image of images) {
-    unlinkUpload(image.file_path);
-    unlinkUpload(image.thumb_path);
+    unlinkIfUnused(db, image.file_path);
+    unlinkIfUnused(db, image.thumb_path);
   }
   invalidatePublicCache();
   return true;

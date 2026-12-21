@@ -1,6 +1,7 @@
+import crypto from 'node:crypto';
 import { cookies, headers } from 'next/headers';
 import { SignJWT, jwtVerify } from 'jose';
-import { getSessionSecret } from './db';
+import { getDb, getSessionSecret } from './db';
 
 export const SESSION_COOKIE = 'session';
 export const SESSION_MAX_AGE = 60 * 60 * 24 * 7;
@@ -17,8 +18,13 @@ export function sessionCookieOptions() {
   };
 }
 
-export async function signSession(payload: SessionPayload): Promise<string> {
-  return new SignJWT({ uid: payload.uid, username: payload.username })
+/** Fingerprint of the stored password hash; changes whenever the password changes. */
+function passwordFingerprint(passwordHash: string): string {
+  return crypto.createHash('sha256').update(passwordHash).digest('base64url').slice(0, 16);
+}
+
+export async function signSession(payload: SessionPayload, passwordHash: string): Promise<string> {
+  return new SignJWT({ uid: payload.uid, username: payload.username, pw: passwordFingerprint(passwordHash) })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuedAt()
     .setExpirationTime(`${SESSION_MAX_AGE}s`)
@@ -28,7 +34,12 @@ export async function signSession(payload: SessionPayload): Promise<string> {
 export async function verifySessionToken(token: string): Promise<SessionPayload | null> {
   try {
     const { payload } = await jwtVerify(token, getSessionSecret());
-    if (typeof payload.uid !== 'number' || typeof payload.username !== 'string') return null;
+    if (typeof payload.uid !== 'number' || typeof payload.username !== 'string' || typeof payload.pw !== 'string') return null;
+    const row = getDb()
+      .prepare('SELECT username, password_hash FROM users WHERE id = ?')
+      .get(payload.uid) as { username: string; password_hash: string } | undefined;
+    if (!row || row.username !== payload.username) return null;
+    if (passwordFingerprint(row.password_hash) !== payload.pw) return null;
     return { uid: payload.uid, username: payload.username };
   } catch {
     return null;

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
-import { getDb, nowIso } from '@/lib/db';
-import { getSession, isSameOrigin } from '@/lib/auth';
+import { clearInitialPasswordFile, getDb, nowIso } from '@/lib/db';
+import { getSession, isSameOrigin, sessionCookieOptions, signSession, SESSION_COOKIE } from '@/lib/auth';
 import { changePasswordSchema, firstError } from '@/lib/validators';
 import { jsonError } from '@/lib/http';
 
@@ -22,5 +22,10 @@ export async function POST(req: Request) {
   if (!ok) return jsonError('原密码不正确', 400);
   const hash = await bcrypt.hash(parsed.data.newPassword, 12);
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, row.id);
-  return NextResponse.json({ ok: true, updated_at: nowIso() });
+  clearInitialPasswordFile();
+  // 重新签发当前会话 Cookie；其他设备上的旧会话因密码指纹不匹配立即失效。
+  const token = await signSession({ uid: row.id, username: session.username }, hash);
+  const res = NextResponse.json({ ok: true, updated_at: nowIso() });
+  res.cookies.set(SESSION_COOKIE, token, sessionCookieOptions());
+  return res;
 }

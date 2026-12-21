@@ -235,6 +235,20 @@ export function collectionPromptIds(collectionId: number): number[] {
   return (getDb().prepare('SELECT prompt_id FROM collection_prompts WHERE collection_id = ? ORDER BY sort_order, created_at').all(collectionId) as { prompt_id: number }[]).map((r) => r.prompt_id);
 }
 
+/** True when a stored upload is still referenced by a prompt or collection. */
+export function isUploadReferenced(rel: string): boolean {
+  if (!rel) return false;
+  const row = getDb()
+    .prepare(
+      `SELECT 1 FROM prompt_images WHERE file_path = ? OR thumb_path = ?
+       UNION ALL
+       SELECT 1 FROM collections WHERE cover_path = ? OR cover_thumb_path = ?
+       LIMIT 1`,
+    )
+    .get(rel, rel, rel, rel);
+  return Boolean(row);
+}
+
 export function dashboardStats() {
   const db = getDb();
   const count = (table: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;

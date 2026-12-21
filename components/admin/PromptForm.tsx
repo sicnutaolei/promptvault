@@ -1,15 +1,43 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useRef, useState } from 'react';
-import type { PromptDetail, PromptImage } from '@/lib/types';
+import { useEffect, useRef, useState } from 'react';
+import type { ImageRole, PromptDetail, PromptImage } from '@/lib/types';
+import { mediaUrl } from '@/lib/urls';
 import { firstError, promptSchema } from '@/lib/validators';
 import { readV1Error, type V1PromptWriteInput } from '@/lib/v1-types';
-import { deleteUpload, uploadImage } from './upload';
+import ImageImportZone from './ImageImportZone';
+import { deleteUpload, MAX_UPLOAD_MB, uploadImage, UPLOAD_ACCEPT, validateImageFile } from './upload';
 
-export type ImageInput = { role: 'example' | 'reference' | 'generated'; filePath: string; thumbPath: string };
+export type ImageInput = { role: ImageRole; filePath: string; thumbPath: string };
 
-const ROLE_LABEL: Record<ImageInput['role'], string> = { example: '示例图', reference: '参考图', generated: '生成结果' };
+const ROLES: ImageRole[] = ['example', 'reference', 'generated'];
+const ROLE_LABEL: Record<ImageRole, string> = { example: '示例图', reference: '参考图', generated: '生成结果' };
+const MAX_CONCURRENT_UPLOADS = 2;
+const IMPORT_HINT = '支持 Ctrl+V 粘贴图片，也可以拖拽或选择本地文件（先点击此区域聚焦）';
+
+interface PromptImageItem {
+  key: string;
+  role: ImageRole;
+  status: 'uploading' | 'success' | 'error';
+  error?: string;
+  filePath?: string;
+  thumbPath?: string;
+  previewUrl?: string;
+  file?: File;
+  persisted: boolean;
+}
+
+function initialItems(initial?: PromptDetail): PromptImageItem[] {
+  return (initial?.images || []).map((i: PromptImage) => ({
+    key: `saved:${i.id}:${i.file_path}`,
+    role: i.role,
+    status: 'success',
+    filePath: i.file_path,
+    thumbPath: i.thumb_path,
+    persisted: true,
+  }));
+}
 
 export default function PromptForm({ mode, initial }: { mode: 'create' | 'edit'; initial?: PromptDetail }) {
   const router = useRouter();
@@ -20,9 +48,7 @@ export default function PromptForm({ mode, initial }: { mode: 'create' | 'edit';
   const [notes, setNotes] = useState(initial?.notes || '');
   const [visibility, setVisibility] = useState<'public' | 'private'>(initial?.visibility || 'public');
   const [tags, setTags] = useState((initial?.tags || []).join(', '));
-  const [images, setImages] = useState<ImageInput[]>(
-    (initial?.images || []).map((i: PromptImage) => ({ role: i.role, filePath: i.file_path, thumbPath: i.thumb_path })),
-  );
+  const [items, setItems] = useState<PromptImageItem[]>(() => initialItems(initial));
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -32,46 +58,153 @@ export default function PromptForm({ mode, initial }: { mode: 'create' | 'edit';
     reference: useRef<HTMLInputElement>(null),
     generated: useRef<HTMLInputElement>(null),
   };
-  // 已在数据库里的图片：移除只改表单，等 PUT 成功后才由 updatePrompt 删文件。
-  const savedPaths = useRef(new Set((initial?.images || []).map((i: PromptImage) => i.file_path)));
+
+  // Upload queue: items keep insertion order; uploads run with bounded concurrency.
+  const queueRef = useRef<string[]>([]);
+  const pendingRef = useRef(new Map<string, { file: File; role: ImageRole }>());
+  const inFlightRef = useRef(new Set<string>());
+  const previewsRef = useRef(new Map<string, string>());
+  const activeRef = useRef(0);
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const url of previewsRef.current.values()) URL.revokeObjectURL(url);
+      previewsRef.current.clear();
+    };
+  }, []);
 
   const fe = (key: string) => fieldErrors[key]?.[0];
 
-  async function addFiles(role: ImageInput['role'], files: FileList) {
-    setErr(''); setBusy(true);
-    try {
-      const added: ImageInput[] = [];
-      for (const file of Array.from(files)) {
-        const up = await uploadImage(file, role);
-        added.push({ role, filePath: up.filePath, thumbPath: up.thumbPath });
+  function releasePreview(key: string) {
+    const url = previewsRef.current.get(key);
+    if (!url) return;
+    URL.revokeObjectURL(url);
+    previewsRef.current.delete(key);
+  }
+
+  function pump() {
+    while (mountedRef.current && activeRef.current < MAX_CONCURRENT_UPLOADS && queueRef.current.length > 0) {
+      const key = queueRef.current.shift()!;
+      const job = pendingRef.current.get(key);
+      if (!job) {
+        inFlightRef.current.delete(key);
+        continue;
       }
-      setImages((prev) => [...prev, ...added]);
-      setMsg(`已上传 ${added.length} 张${ROLE_LABEL[role]}`);
-    } catch (e) { setErr(e instanceof Error ? e.message : '上传失败'); }
-    finally {
-      setBusy(false);
-      const ref = fileRefs[role].current; if (ref) ref.value = '';
+      activeRef.current += 1;
+      void runUpload(key, job);
     }
   }
 
-  async function removeImage(index: number) {
-    const img = images[index];
-    if (!img) return;
+  async function runUpload(key: string, job: { file: File; role: ImageRole }) {
+    try {
+      const up = await uploadImage(job.file, job.role);
+      pendingRef.current.delete(key);
+      inFlightRef.current.delete(key);
+      if (!mountedRef.current) return;
+      releasePreview(key);
+      setItems((prev) => prev.map((it) => (it.key === key ? {
+        ...it,
+        status: 'success',
+        filePath: up.filePath,
+        thumbPath: up.thumbPath,
+        previewUrl: undefined,
+        file: undefined,
+        error: undefined,
+      } : it)));
+    } catch (e) {
+      inFlightRef.current.delete(key);
+      if (!mountedRef.current) return;
+      setItems((prev) => prev.map((it) => (it.key === key ? {
+        ...it,
+        status: 'error',
+        error: e instanceof Error ? e.message : '上传失败',
+      } : it)));
+    } finally {
+      activeRef.current -= 1;
+      if (mountedRef.current) pump();
+    }
+  }
+
+  function addFiles(role: ImageRole, input: File[] | FileList) {
+    const list = Array.from(input);
+    if (!list.length) return;
     setErr('');
-    // 本次新上传、尚未入库的图可以立刻删；已有图留到保存成功再删，取消编辑时不会把线上图片弄坏。
-    if (!savedPaths.current.has(img.filePath)) {
-      try { await deleteUpload(img.filePath, img.thumbPath); }
-      catch (e) { setErr(e instanceof Error ? e.message : '删除上传文件失败'); return; }
-    } else {
+    setMsg('');
+    const added: PromptImageItem[] = [];
+    for (const file of list) {
+      const key = `local:${++seqRef.current}`;
+      let previewUrl: string | undefined;
+      try {
+        previewUrl = URL.createObjectURL(file);
+        previewsRef.current.set(key, previewUrl);
+      } catch {
+        previewUrl = undefined;
+      }
+      const invalid = validateImageFile(file);
+      if (invalid) {
+        added.push({ key, role, status: 'error', error: invalid, previewUrl, persisted: false });
+        continue;
+      }
+      pendingRef.current.set(key, { file, role });
+      inFlightRef.current.add(key);
+      queueRef.current.push(key);
+      added.push({ key, role, status: 'uploading', previewUrl, file, persisted: false });
+    }
+    setItems((prev) => [...prev, ...added]);
+    pump();
+  }
+
+  function retryItem(key: string) {
+    const job = pendingRef.current.get(key);
+    if (!job || inFlightRef.current.has(key)) return;
+    setErr('');
+    inFlightRef.current.add(key);
+    queueRef.current.push(key);
+    setItems((prev) => prev.map((it) => (it.key === key ? { ...it, status: 'uploading', error: undefined } : it)));
+    pump();
+  }
+
+  async function removeItem(item: PromptImageItem) {
+    if (item.status === 'uploading') return;
+    setErr('');
+    // 本次新上传、尚未入库的图可以立刻删；已保存的图只从表单移除，保存成功时由服务端清理文件。
+    if (!item.persisted && item.status === 'success' && item.filePath && item.thumbPath) {
+      try {
+        await deleteUpload(item.filePath, item.thumbPath);
+      } catch (e) {
+        if (!mountedRef.current) return;
+        setErr(e instanceof Error ? e.message : '删除图片失败');
+        return;
+      }
+    } else if (item.persisted) {
       setMsg('已从表单移除，保存后才会删除原图');
     }
-    setImages((prev) => prev.filter((_, i) => i !== index));
+    pendingRef.current.delete(item.key);
+    inFlightRef.current.delete(item.key);
+    releasePreview(item.key);
+    setItems((prev) => prev.filter((it) => it.key !== item.key));
   }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (busy) return;
     setErr(''); setMsg(''); setFieldErrors({});
+    if (items.some((it) => it.status === 'uploading')) {
+      setErr('图片仍在上传中，请稍候再保存');
+      return;
+    }
+    if (items.some((it) => it.status === 'error')) {
+      setErr('有图片上传失败，请重试或移除后再保存');
+      return;
+    }
+
+    const images: ImageInput[] = items
+      .filter((it) => it.status === 'success' && it.filePath && it.thumbPath)
+      .map((it) => ({ role: it.role, filePath: it.filePath!, thumbPath: it.thumbPath! }));
 
     const body: V1PromptWriteInput = {
       title: title.trim(),
@@ -129,6 +262,9 @@ export default function PromptForm({ mode, initial }: { mode: 'create' | 'edit';
     finally { setBusy(false); }
   }
 
+  const uploadingCount = items.filter((it) => it.status === 'uploading').length;
+  const failedCount = items.filter((it) => it.status === 'error').length;
+
   return (
     <form onSubmit={submit} className="mx-auto max-w-[860px] space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -184,35 +320,77 @@ export default function PromptForm({ mode, initial }: { mode: 'create' | 'edit';
 
       <div className="pv-card space-y-4 p-5">
         <div>
-          <h2 className="text-[13px] font-medium text-[#6b7789]">图片（{images.length}）</h2>
-          <p className="mt-1 text-[11.5px] text-[#98a3b3]">图片均为可选，不上传也能保存。支持 jpg / png / webp，单张不超过 {process.env.NEXT_PUBLIC_UPLOAD_MAX_MB || '10'} MB。已有图片在保存成功后才会删除原文件。</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-[13px] font-medium text-[#6b7789]">图片（{items.length}）</h2>
+            {uploadingCount > 0 ? <span className="text-[11.5px] text-[#4f86d6]">正在上传 {uploadingCount} 张…</span> : null}
+            {failedCount > 0 ? <span className="text-[11.5px] text-[#b4546a]">{failedCount} 张上传失败</span> : null}
+          </div>
+          <p className="mt-1 text-[11.5px] text-[#98a3b3]">图片均为可选，不上传也能保存。支持 jpg / png / webp，单张不超过 {MAX_UPLOAD_MB} MB；点击对应图片区域后可直接 Ctrl+V 粘贴，也可拖拽文件。已有图片在保存成功后才会删除原文件。</p>
           {fe('images') ? <p className="mt-1 text-[11.5px] text-[#b4546a]">{fe('images')}</p> : null}
         </div>
-        {(['example', 'reference', 'generated'] as const).map((role) => (
-          <div key={role} className="rounded-xl border border-[#ebeff5] p-3">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[12.5px] text-[#5f6b7c]">{ROLE_LABEL[role]}</span>
-              <div className="flex gap-2">
-                <input ref={fileRefs[role]} type="file" multiple accept="image/jpeg,image/png,image/webp" className="hidden"
-                  onChange={(e) => { if (e.target.files?.length) addFiles(role, e.target.files); }} />
-                <button type="button" onClick={() => fileRefs[role].current?.click()} disabled={busy} className="pv-btn px-3 py-1 text-[11.5px]">
-                  上传{ROLE_LABEL[role]}
-                </button>
-              </div>
-            </div>
-            <div className="grid gap-2 sm:grid-cols-4">
-              {images.map((img, index) => img.role === role ? (
-                <div key={img.filePath} className="group relative overflow-hidden rounded-lg border border-[#ebeff5]">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={`/media/${img.thumbPath}`} alt={ROLE_LABEL[role]} className="aspect-square w-full object-cover" />
-                  <button type="button" onClick={() => removeImage(index)}
-                    className="absolute right-1 top-1 rounded-md bg-white/90 px-1.5 py-0.5 text-[11px] text-[#b4546a]">删除</button>
+        {ROLES.map((role) => {
+          const roleItems = items.filter((it) => it.role === role);
+          return (
+            <ImageImportZone key={role} disabled={busy} onFiles={(files) => addFiles(role, files)}>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12.5px] text-[#5f6b7c]">{ROLE_LABEL[role]}
+                  {role === 'reference' ? <span className="ml-2 text-[11px] text-[#98a3b3]">图生图输入图</span> : null}
+                </span>
+                <div className="flex gap-2">
+                  <input ref={fileRefs[role]} type="file" multiple accept={UPLOAD_ACCEPT} className="hidden"
+                    onChange={(e) => {
+                      const picked = e.target.files;
+                      if (picked?.length) addFiles(role, Array.from(picked));
+                      e.target.value = '';
+                    }} />
+                  <button type="button" onClick={() => fileRefs[role].current?.click()} disabled={busy} className="pv-btn px-3 py-1 text-[11.5px]">
+                    上传{ROLE_LABEL[role]}
+                  </button>
                 </div>
-              ) : null)}
-              {images.every((i) => i.role !== role) ? <p className="text-[11.5px] text-[#a3adbb]">暂无</p> : null}
-            </div>
-          </div>
-        ))}
+              </div>
+              <p className="mb-2 text-[11px] text-[#98a3b3]">{IMPORT_HINT}</p>
+              <div className="grid gap-2 sm:grid-cols-4">
+                {roleItems.map((it) => {
+                  const src = it.status === 'success' && it.thumbPath ? mediaUrl(it.thumbPath) : it.previewUrl || null;
+                  return (
+                    <div key={it.key} className="overflow-hidden rounded-lg border border-[#ebeff5] bg-[#fbfcfe]">
+                      <div className="relative aspect-square w-full overflow-hidden">
+                        {src ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={src} alt={ROLE_LABEL[role]} className="h-full w-full object-cover" />
+                        ) : (
+                          <div className="grid h-full place-items-center text-[10.5px] text-[#a3adbb]">无预览</div>
+                        )}
+                        {it.status === 'success' ? (
+                          <button type="button" onClick={() => removeItem(it)}
+                            className="absolute right-1 top-1 rounded-md bg-white/90 px-1.5 py-0.5 text-[11px] text-[#b4546a]">删除</button>
+                        ) : null}
+                        {it.status === 'uploading' ? (
+                          <div className="absolute inset-0 grid place-items-center bg-white/70 text-[11.5px] text-[#4f86d6]">上传中…</div>
+                        ) : null}
+                        {it.status === 'error' ? (
+                          <div className="absolute inset-x-0 bottom-0 bg-[#fdf5f6]/95 px-2 py-1 text-[10.5px] leading-4 text-[#b4546a]">上传失败</div>
+                        ) : null}
+                      </div>
+                      {it.status === 'error' ? (
+                        <div className="space-y-1 p-1.5">
+                          <p className="break-words text-[10.5px] leading-4 text-[#b4546a]">{it.error || '上传失败'}</p>
+                          <div className="flex gap-1.5">
+                            {it.file ? (
+                              <button type="button" onClick={() => retryItem(it.key)} className="pv-btn px-2 py-0.5 text-[11px]">重试</button>
+                            ) : null}
+                            <button type="button" onClick={() => removeItem(it)} className="pv-btn px-2 py-0.5 text-[11px]">移除</button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+                {roleItems.length === 0 ? <p className="text-[11.5px] text-[#a3adbb]">暂无</p> : null}
+              </div>
+            </ImageImportZone>
+          );
+        })}
       </div>
     </form>
   );

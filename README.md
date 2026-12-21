@@ -10,13 +10,14 @@
 # 在项目目录（含 docker-compose.yml）执行
 docker compose up -d --build
 
-# 首次启动会初始化管理员，密码只打印一次
-docker compose logs app | grep -A2 "\[INIT\]"
+# 首次启动会初始化管理员；初始密码不写日志：
+# 未设置 ADMIN_PASSWORD 时，密码写入 /data/.initial-admin-password（0600）
+docker compose exec app cat /data/.initial-admin-password
 ```
 
-打开 <http://localhost:3000>（局域网内用 `http://<宿主机IP>:3000`）。管理入口 `/admin`，首次用户名 `admin`，密码就是日志里那行 `[INIT] Admin password: ...`。
+打开 <http://localhost:3000>（局域网内用 `http://<宿主机IP>:3000`）。管理入口 `/admin`，首次用户名 `admin`，密码来自上面的文件；也可以在首次启动前通过环境变量 `ADMIN_PASSWORD`（至少 8 位）指定。
 
-> 日志里的密码是**唯一一次**明文输出；登录后请立刻到 **设置 → 修改密码** 改掉。
+> 初始密码文件只保存到管理员修改密码为止（改密接口会自动删除它）；登录后请立刻到 **设置 → 修改密码** 改掉。日志里只会出现 `[INIT] Admin username: ...` 和密码文件路径，不会打印密码或会话密钥。
 
 ## 数据与持久化
 
@@ -26,6 +27,7 @@ docker compose logs app | grep -A2 "\[INIT\]"
 | 原图 | `/data/uploads/original/` | `./data/uploads/original/` |
 | 缩略图 | `/data/uploads/thumb/` | `./data/uploads/thumb/` |
 | Session 密钥 | `/data/.session-secret` | `./data/.session-secret` |
+| 初始密码文件 | `/data/.initial-admin-password` | `./data/.initial-admin-password` |
 
 `./data` 通过 compose 的 bind mount 持久化，`docker compose down` / 重启 / 重建镜像都不会丢数据。删除 `./data` 等于清空站点（下次启动会重新生成管理员密码）。
 
@@ -123,6 +125,7 @@ docker compose up -d
 | `SITE_URL` | `http://localhost:3000` | 对外地址；用于分享卡片、sitemap、robots 的绝对链接，公网部署时改成实际域名 |
 | `PORT` | `3000` | 容器内监听端口 |
 | `ADMIN_USERNAME` | `admin` | 首次初始化的管理员用户名 |
+| `ADMIN_PASSWORD` | （空） | 首次初始化的管理员密码（至少 8 位）；留空则随机生成并写入 `.initial-admin-password`。仅在 `users` 表为空时生效 |
 | `UPLOAD_MAX_MB` | `10` | 单张图片上限（MB） |
 | `COOKIE_SECURE` | `false` | HTTPS 反代时设为 `true` |
 | `APP_PORT` | `3000` | 宿主机映射端口（compose 用 `APP_PORT=3100` 可避免冲突） |
@@ -162,18 +165,20 @@ DATA_DIR=./data-dev npm start        # 本地跑生产版本
 
 ## 安全模型
 
-- 全站只有一个管理员，无注册入口；所有写接口都校验 httpOnly JWT Cookie（`session`，7 天）。
+- 全站只有一个管理员，无注册入口；所有写接口都校验 httpOnly JWT Cookie（`session`，7 天）或原生端 Bearer。JWT 带密码哈希指纹：修改密码后其他设备的旧会话立即失效，当前会话由改密接口重新签发。
 - 写请求带 `Origin` 时必须同源，否则 403（基础 CSRF 防护）。
 - 登录失败按 IP 限流：15 分钟窗口内 10 次失败后返回 429。
 - `/media/*` 只允许 GET，路径解析后必须落在 `DATA_DIR/uploads` 内，否则 403/404；文件名是随机 UUID。
-- 上传仅接受 jpg / png / webp（禁止 SVG），用 sharp 重新编码后写入，原图与缩略图均为 WebP（400px 宽）。
+- 上传仅接受 jpg / png / webp（禁止 SVG），服务端用 sharp 实际解码并校验真实格式与像素上限（5000 万像素），重新编码后写入，原图与缩略图均为 WebP（400px 宽）。
+- 已被提示词或收藏夹引用的图片不能通过 `DELETE /api/admin/upload` 直接删除（返回 409）；编辑表单里的删除会延迟到保存时由服务端统一清理，共享引用的文件不会被误删。
+- 后台图片区域支持点击聚焦后 Ctrl+V 粘贴、拖拽和文件选择；文本输入框不拦截粘贴。
 - 首页与公开接口只展示 `visibility = public` 的提示词；私有提示词仅登录后台可见，与收藏夹无关。
 
 ## 常见问题
 
 **端口 3000 被占用？** 先查 `ss -lntp | grep :3000`（或 Windows `netstat -ano | findstr :3000`）。在项目目录建一个 `.env` 写 `APP_PORT=3100` 再 `docker compose up -d` 即可，容器内仍是 3000，不用改代码。
 
-**日志里没有密码？** 只有 `users` 表为空时才会初始化。已有数据时密码不会重复打印；可用 `docker compose down && rm -rf data && docker compose up -d` 重置（会清空全部内容）。
+**找不到初始密码？** 只有 `users` 表为空时才会初始化。未设置 `ADMIN_PASSWORD` 时密码在容器的 `/data/.initial-admin-password`（宿主 `./data/.initial-admin-password`，权限 0600），用 `docker compose exec app cat /data/.initial-admin-password` 读取；改密后该文件会被删除，不会再次生成。可以用 `docker compose down && rm -rf data && docker compose up -d` 重置（会清空全部内容）。
 
 **上传 413？** 反代或网关的请求体限制；改 `client_max_body_size`，同时确认 `UPLOAD_MAX_MB`。
 

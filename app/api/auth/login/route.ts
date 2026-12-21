@@ -31,7 +31,7 @@ export async function POST(req: Request) {
     return jsonError('用户名或密码错误', 401);
   }
   clearLoginFailures(ip);
-  const token = await signSession({ uid: row.id, username: row.username });
+  const token = await signSession({ uid: row.id, username: row.username }, row.password_hash);
   const res = NextResponse.json({ ok: true, username: row.username });
   res.cookies.set(SESSION_COOKIE, token, sessionCookieOptions());
   return res;

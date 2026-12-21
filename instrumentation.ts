@@ -1,5 +1,5 @@
 // Next.js 启动时执行一次：建表、初始化管理员、生成 session secret，
-// 这样 `docker compose logs` 里能立刻看到 [INIT] 密码，而不是等第一个请求。
+// 这样首次部署无需等待第一个 HTTP 请求；初始密码只写入 0600 文件，不写日志。
 export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
     const { getDb, getSessionSecret } = await import('./lib/db');
