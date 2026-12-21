@@ -235,6 +235,24 @@ export function collectionPromptIds(collectionId: number): number[] {
   return (getDb().prepare('SELECT prompt_id FROM collection_prompts WHERE collection_id = ? ORDER BY sort_order, created_at').all(collectionId) as { prompt_id: number }[]).map((r) => r.prompt_id);
 }
 
+export function collectionPromptCount(collectionId: number): number {
+  return (getDb().prepare('SELECT COUNT(*) AS n FROM collection_prompts WHERE collection_id = ?').get(collectionId) as { n: number }).n;
+}
+
+/** 过滤出真实存在的提示词 id，用于收藏夹关联写入前的校验。 */
+export function existingPromptIds(ids: number[]): number[] {
+  const unique = Array.from(new Set(ids));
+  if (!unique.length) return [];
+  const db = getDb();
+  const found: number[] = [];
+  for (const part of chunk(unique)) {
+    const holes = part.map(() => '?').join(',');
+    const rows = db.prepare(`SELECT id FROM prompts WHERE id IN (${holes})`).all(...part) as { id: number }[];
+    found.push(...rows.map((r) => r.id));
+  }
+  return found;
+}
+
 /** True when a stored upload is still referenced by a prompt or collection. */
 export function isUploadReferenced(rel: string): boolean {
   if (!rel) return false;

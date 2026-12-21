@@ -3,9 +3,9 @@ import { getSession, isSameOrigin } from '@/lib/auth';
 import { apiError } from '@/lib/http';
 import { createPrompt } from '@/lib/mutations';
 import { decodeFeedCursor, getPromptDetail, listPublicPromptsFeed } from '@/lib/queries';
-import { promptSchema } from '@/lib/validators';
+import { v1PromptSchema } from '@/lib/validators';
 import { mediaUrl } from '@/lib/urls';
-import { badJson, forbidden, noStore, toV1Prompt, unauthorized, validationFailed } from '../_lib/v1';
+import { badJson, forbidden, noStore, toV1Prompt, unauthorized, validateImageRefs, validationFailed } from '../_lib/v1';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -58,8 +58,10 @@ export async function POST(req: Request) {
     return badJson();
   }
 
-  const parsed = promptSchema.safeParse(body);
+  const parsed = v1PromptSchema.safeParse(body);
   if (!parsed.success) return validationFailed(parsed.error);
+  const imageError = validateImageRefs(parsed.data.images);
+  if (imageError) return apiError('VALIDATION_ERROR', imageError, 400);
 
   const created = createPrompt(parsed.data);
   const detail = getPromptDetail(created.id);

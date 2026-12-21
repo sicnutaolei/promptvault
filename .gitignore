@@ -21,3 +21,11 @@ android/.idea
 android/*.iml
 android/app/schemas
 android/.cxx
+# 正式签名材料绝不入库（keystore/debug.keystore 是公开调试签名，仅用于 debug 构建）
+*.jks
+*.keystore
+!android/keystore/debug.keystore
+*.p12
+*.pfx
+signing.properties
+keystore.properties

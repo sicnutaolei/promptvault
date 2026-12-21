@@ -1,7 +1,8 @@
 # API 设计 · PromptVault
 
-> 版本：v1（2026-12-10）
+> 版本：v1（2026-12-10）；v2.0 扩展（2026-12-21，见 [`docs/API_CONTRACT_V2.md`](./docs/API_CONTRACT_V2.md)）
 > 目的：把站内 Web 用接口与对外稳定契约分开，让未来的原生多端 App（iOS / Android / 桌面）只依赖 `/api/v1/*`，不必跟着页面重构。
+> v2.0 新增的 `PATCH /api/v1/prompts/{id}`、`/api/v1/uploads`、`/api/v1/collections*`、图片 `filePath/thumbPath` 与 `meta.features` 新能力位以 `docs/API_CONTRACT_V2.md` 为准。
 
 ## 1. 分层
 
@@ -354,7 +355,7 @@ curl -X DELETE https://promptvault.example.com/api/v1/prompts/42 \
 3. 列表 → `GET /api/v1/prompts?limit=24`；下拉刷新清空游标，上拉用 `nextCursor`。
 4. 详情 → `GET /api/v1/prompts/{id}`，图片直接用返回的绝对 URL（已按 `SITE_URL` 拼好）。
 5. 401 → 清 token 回登录页；429 → 展示「稍后再试」，不要自动重试轰炸。
-6. 写操作走 v1：`POST /api/v1/prompts`、`PUT/DELETE /api/v1/prompts/{id}`，请求头带 Bearer；`/api/admin/*` 仍可用，但那是站内接口，不承诺兼容。
+6. 写操作走 v1：编辑优先 `PATCH /api/v1/prompts/{id}`（只提交出现的字段，避免覆盖未编辑参数）；新建用 `POST /api/v1/prompts`，删除用 `DELETE /api/v1/prompts/{id}`；图片先 `POST /api/v1/uploads` 再在 `images[]` 引用，移除未保存的上传用 `DELETE /api/v1/uploads`。`/api/admin/*` 仍可用，但那是站内接口，不承诺兼容。v2.0 细节见 `docs/API_CONTRACT_V2.md`。
 
 ## 7. 版本与兼容策略
 
@@ -367,13 +368,11 @@ curl -X DELETE https://promptvault.example.com/api/v1/prompts/42 \
 
 | 端点 | 说明 |
 | --- | --- |
-| `POST /api/v1/uploads` | 直接上传（multipart），返回 `filePath/thumbPath`，补上写接口「先传图再引用」的前置环节 |
 | `POST /api/v1/auth/refresh` | 短期 access + 长期 refresh，替代 7 天单 token |
-| `GET /api/v1/collections` | 收藏夹分组，原生端做「文件夹」视图 |
-| `POST /api/v1/collections` | 收藏夹写入（管理员分组，非用户级收藏） |
 | `ETag` / `If-None-Match` | 列表与详情条件请求，降低流量 |
 
-已补：`POST /api/v1/prompts`、`PUT/DELETE /api/v1/prompts/{id}`（见第 5 节）。
+已补（2026-12-21，v2.0）：`POST /api/v1/uploads`、`DELETE /api/v1/uploads`、`PATCH /api/v1/prompts/{id}`、收藏夹全套 `/api/v1/collections*`（列表/详情/创建/更新/删除/提示词关联）；详见 `docs/API_CONTRACT_V2.md`。
+已补（更早）：`POST /api/v1/prompts`、`PUT/DELETE /api/v1/prompts/{id}`（见第 5 节）。
 
 不补：`POST /api/v1/prompts/{id}/favorite`。库里没有用户级 favorite 表，前台也不展示收藏状态；「收藏夹」是管理员侧分组，等 2.x 若引入点赞/收藏再开。
 
@@ -381,3 +380,4 @@ curl -X DELETE https://promptvault.example.com/api/v1/prompts/42 \
 
 - 2026-12-10：初版。新增 `/api/v1/meta`、`/auth/token`、`/prompts`、`/prompts/{id}`、`/tags`；`getSession()` 支持 Bearer；新增备份管理三接口；统一 `apiError(code, message, status)`。
 - 2026-12-11：补 v1 写接口。新增 `POST /api/v1/prompts`、`PUT /api/v1/prompts/{id}`、`DELETE /api/v1/prompts/{id}`，复用 `promptSchema` 与 `lib/mutations.ts`（事务 + 参数化 SQL + `invalidatePublicCache`），鉴权沿用 `getSession()`（Cookie / Bearer 二选一）+ `isSameOrigin()`，400 增加 `fields` 字段级错误。新增 `app/api/v1/_lib/v1.ts` 统一资源映射与错误响应；`GET /api/v1/prompts/{id}` 改用同一映射，避免写读两侧字段漂移。图片清理仍由 `deletePrompt` 负责，未在 API 层重复实现。
+- 2026-12-21：v2.0 跨端扩展。新增 `PATCH /api/v1/prompts/{id}`（局部更新，`images` 省略保留/`[]` 清空/列表替换）；新增 `POST/DELETE /api/v1/uploads`（共享 `lib/uploads.ts`，真实格式与 5000 万像素校验、被引用 409）；新增 `/api/v1/collections*` 7 个路由（全部需登录，封面成对校验）；详情图片增加 `filePath/thumbPath`；`meta.features` 增加 `promptPatch/imagePaths/v1Uploads/v1Collections` 与真实 `uploadMaxMb`。完整契约见 `docs/API_CONTRACT_V2.md`，集成测试 `tests/api.test.mjs` 8/8 通过。

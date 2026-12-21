@@ -3,8 +3,18 @@ import { getSession, isSameOrigin } from '@/lib/auth';
 import { apiError, parseId } from '@/lib/http';
 import { deletePrompt, updatePrompt } from '@/lib/mutations';
 import { getPromptDetail } from '@/lib/queries';
-import { promptSchema } from '@/lib/validators';
-import { badJson, forbidden, noStore, notFound, toV1Prompt, unauthorized, validationFailed } from '../../_lib/v1';
+import { v1PromptPatchSchema, v1PromptSchema } from '@/lib/validators';
+import type { PromptInput } from '@/lib/mutations';
+import {
+  badJson,
+  forbidden,
+  noStore,
+  notFound,
+  toV1Prompt,
+  unauthorized,
+  validateImageRefs,
+  validationFailed,
+} from '../../_lib/v1';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -31,8 +41,68 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 }
 
 /**
- * 全量更新（PUT）。除 `images` 外，未提供的可选字段会被写成 NULL / 默认值，调用方应先 GET 再合并。
- * `images` 省略时保留现有图片，显式传 `[]` 才清空（清空会按现有生命周期删文件）。
+ * 局部更新（PATCH，推荐）。只覆盖请求体中出现的字段，未出现的字段保持当前值；
+ * `images` 省略时保留现有图片，显式传 `[]` 才清空（清空会按既有生命周期删除不再引用的文件）。
+ */
+export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  if (!isSameOrigin(req)) return forbidden();
+  const session = await getSession();
+  if (!session) return unauthorized();
+
+  const id = parseId((await params).id);
+  if (!id) return notFound();
+  const current = getPromptDetail(id);
+  if (!current) return notFound();
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return badJson();
+  }
+
+  const parsed = v1PromptPatchSchema.safeParse(body);
+  if (!parsed.success) return validationFailed(parsed.error);
+  const d = parsed.data;
+
+  if (d.images !== undefined) {
+    const imageError = validateImageRefs(d.images);
+    if (imageError) return apiError('VALIDATION_ERROR', imageError, 400);
+  }
+
+  const images: NonNullable<PromptInput['images']> = d.images !== undefined
+    ? d.images
+    : current.images.map((img) => ({ role: img.role, filePath: img.file_path, thumbPath: img.thumb_path }));
+
+  const updated = updatePrompt(id, {
+    title: d.title ?? current.title,
+    type: d.type ?? current.type,
+    positive_prompt: d.positive_prompt ?? current.positive_prompt,
+    negative_prompt: d.negative_prompt !== undefined ? d.negative_prompt : current.negative_prompt,
+    model: d.model !== undefined ? d.model : current.model,
+    sampler: d.sampler !== undefined ? d.sampler : current.sampler,
+    steps: d.steps !== undefined ? d.steps : current.steps,
+    cfg_scale: d.cfg_scale !== undefined ? d.cfg_scale : current.cfg_scale,
+    seed: d.seed !== undefined ? d.seed : current.seed,
+    width: d.width !== undefined ? d.width : current.width,
+    height: d.height !== undefined ? d.height : current.height,
+    lora: d.lora !== undefined ? d.lora : current.lora,
+    source_url: d.source_url !== undefined ? d.source_url : current.source_url,
+    notes: d.notes !== undefined ? d.notes : current.notes,
+    visibility: d.visibility ?? current.visibility,
+    tags: d.tags !== undefined ? d.tags : current.tags,
+    images,
+  });
+  if (!updated) return notFound();
+
+  const detail = getPromptDetail(id);
+  if (!detail) return apiError('INTERNAL_ERROR', '更新成功但读取失败', 500);
+  return noStore({ prompt: toV1Prompt(detail) });
+}
+
+/**
+ * 全量更新（PUT，兼容旧客户端）。除 `images` 外，未提供的可选字段会被写成 NULL / 默认值；
+ * 新客户端应使用 PATCH，避免覆盖其他端刚写入的字段。
  */
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   if (!isSameOrigin(req)) return forbidden();
@@ -52,10 +122,14 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     return badJson();
   }
 
-  const parsed = promptSchema.safeParse(body);
+  const parsed = v1PromptSchema.safeParse(body);
   if (!parsed.success) return validationFailed(parsed.error);
 
   const input = parsed.data;
+  if (input.images !== undefined) {
+    const imageError = validateImageRefs(input.images);
+    if (imageError) return apiError('VALIDATION_ERROR', imageError, 400);
+  }
   const images = input.images !== undefined
     ? input.images
     : current.images.map((img) => ({ role: img.role, filePath: img.file_path, thumbPath: img.thumb_path }));

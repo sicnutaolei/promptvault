@@ -6,7 +6,7 @@ import kotlinx.serialization.json.JsonElement
 
 /**
  * 线上契约的 DTO 层：只负责“跟服务端对上”，不参与 UI。
- * 字段命名严格按 /api/v1 的返回（见仓库根 API设计.md），跨版本差异一律容错处理。
+ * 字段命名严格按 /api/v1 的返回，跨版本差异由默认值 + ignoreUnknownKeys 容错。
  */
 
 @Serializable
@@ -119,9 +119,12 @@ data class PromptDto(
 @Serializable
 data class ImageDto(
     val id: Long,
-    val role: String = "example",
+    val role: String = ImageRoles.EXAMPLE,
     val url: String? = null,
     val thumbUrl: String? = null,
+    /** v2.0 服务端新增；旧服务端不返回时为 null，此时编辑器不会改图片列表。 */
+    val filePath: String? = null,
+    val thumbPath: String? = null,
     val sortOrder: Int = 0,
 )
 
@@ -143,29 +146,42 @@ data class TokenRequest(
     val password: String,
 )
 
-/**
- * 写接口请求体（POST /api/v1/prompts、PUT /api/v1/prompts/{id}），字段名与 API设计.md 第 5 节一致。
- * null 字段不会被编码（Json.explicitNulls = false）。
- * 不带 images：客户端不能上传图片，PUT 省略该字段时服务端保留现有图片。
- */
+@Serializable
+data class ImageWriteDto(
+    val role: String,
+    val filePath: String,
+    val thumbPath: String,
+)
+
+/** 新建请求体（POST /api/v1/prompts），字段名与服务端 promptSchema 一致。 */
 @Serializable
 data class PromptWriteRequest(
     val title: String,
     val positive_prompt: String,
     val type: String? = null,
     val negative_prompt: String? = null,
-    val model: String? = null,
-    val sampler: String? = null,
-    val steps: Int? = null,
-    val cfg_scale: Double? = null,
-    val seed: String? = null,
-    val width: Int? = null,
-    val height: Int? = null,
-    val lora: String? = null,
     val source_url: String? = null,
     val notes: String? = null,
     val visibility: String? = null,
     val tags: List<String>? = null,
+    val images: List<ImageWriteDto>? = null,
+)
+
+/**
+ * 局部更新请求体（PATCH /api/v1/prompts/{id}）。
+ * 未编辑的旧字段（model/sampler/steps/...）不放进请求，由服务端保持，避免覆盖其他端修改。
+ */
+@Serializable
+data class PromptPatchRequest(
+    val title: String? = null,
+    val positive_prompt: String? = null,
+    val type: String? = null,
+    val negative_prompt: String? = null,
+    val source_url: String? = null,
+    val notes: String? = null,
+    val visibility: String? = null,
+    val tags: List<String>? = null,
+    val images: List<ImageWriteDto>? = null,
 )
 
 @Serializable
@@ -173,3 +189,64 @@ data class DeleteDto(
     val ok: Boolean = false,
     val deletedId: Long? = null,
 )
+
+@Serializable
+data class UploadDto(
+    val role: String = ImageRoles.EXAMPLE,
+    val filePath: String,
+    val thumbPath: String,
+    val url: String,
+    val thumbUrl: String,
+)
+
+@Serializable
+data class UploadResponseDto(
+    val ok: Boolean = false,
+    val upload: UploadDto? = null,
+    val limits: LimitsDto? = null,
+)
+
+@Serializable
+data class DeleteUploadDto(
+    val ok: Boolean = false,
+    val deleted: Boolean? = null,
+)
+
+@Serializable
+data class CollectionDto(
+    val id: Long,
+    val name: String = "",
+    val slug: String = "",
+    val description: String? = null,
+    val isPublic: Boolean = true,
+    val coverPath: String? = null,
+    val coverThumbPath: String? = null,
+    val coverUrl: String? = null,
+    val coverThumbUrl: String? = null,
+    val promptCount: Int = 0,
+    val sortOrder: Int = 0,
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+)
+
+@Serializable
+data class CollectionListDto(
+    val ok: Boolean = false,
+    val items: List<CollectionDto> = emptyList(),
+)
+
+@Serializable
+data class CollectionDetailDto(
+    val ok: Boolean = false,
+    val collection: CollectionDto? = null,
+    val promptIds: List<Long> = emptyList(),
+)
+
+@Serializable
+data class PromptIdsDto(
+    val ok: Boolean = false,
+    val promptIds: List<Long> = emptyList(),
+)
+
+@Serializable
+data class PromptIdRequest(val promptId: Long)

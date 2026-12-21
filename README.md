@@ -101,20 +101,23 @@ docker compose up -d
 ## API
 
 - **站内接口**（Web 用，Cookie 会话）：`/api/auth/*`、`/api/admin/*`、`/api/public/*`。
-- **客户端接口**（v1，稳定契约）：`GET /api/v1/meta`、`POST /api/v1/auth/token`、`GET /api/v1/prompts`、`GET /api/v1/prompts/{id}`、`GET /api/v1/tags`，用 `Authorization: Bearer <token>` 鉴权。
+- **客户端接口**（v1，稳定契约）：`GET /api/v1/meta`、`POST /api/v1/auth/token`、`GET /api/v1/prompts`、`GET /api/v1/prompts/{id}`、`GET /api/v1/tags`，以及 v2.0 新增的 `POST /api/v1/prompts`、`PATCH`/`PUT /api/v1/prompts/{id}`、`DELETE /api/v1/prompts/{id}`、`POST`/`DELETE /api/v1/uploads`、`/api/v1/collections*`（列表/详情/创建/更新/删除/提示词关联）；用 `Authorization: Bearer <token>` 或 Cookie 鉴权。
 - `getSession()` 同时认 Cookie 与 Bearer，因此 `/api/admin/*` 对原生端也可直接调用。
-- 字段、错误码、游标分页与版本策略见 [`API设计.md`](./API设计.md)。
+- 字段、错误码、游标分页与版本策略见 [`API设计.md`](./API设计.md)；v2.0 完整契约、能力位与客户端约定见 [`docs/API_CONTRACT_V2.md`](./docs/API_CONTRACT_V2.md)。
+- 服务端集成测试：`npm run test:api`（临时 `DATA_DIR` 启动真实 `next start`，不触碰生产数据）。
 
 ## Android 客户端
 
-`android/` 是 Android 16 原生客户端，定位是**可切换服务器的壳子**：不内置服务器地址，添加任意实现了 `/api/v1` 的 PromptVault 站点即可浏览，多台服务器之间可随时切换，登录状态各自独立（Bearer token 存本机）。
+`android/` 是 Android 16 原生客户端（**2.0.0**，versionCode 5），定位是**可切换服务器的壳子**：不内置服务器地址，添加任意实现了 `/api/v1` 的 PromptVault 站点即可使用，多台服务器可随时切换，登录状态、草稿与最近浏览各自独立。
 
-- 只读浏览：列表、搜索、标签筛选、游标分页、详情、复制与分享；登录后可在客户端新建、编辑、删除提示词（走 `/api/v1` 写接口），图片上传仍需在站点后台完成。
-- 提示词不在本机落地，切换服务器即换数据源。
-- 技术栈：Kotlin 2.1 + Jetpack Compose + Material 3 + Navigation + DataStore + OkHttp + Coil。
-- 由 GitHub Actions 自动构建，产物在 Actions 运行页的 Artifacts 里下载。
+- 浏览与搜索：下拉刷新、关键词防抖搜索、标签筛选、游标分页、最近浏览；详情全屏看图、复制与分享。
+- 创作与移动入口：登录后可新建/编辑/删除提示词（编辑走 `PATCH` 局部更新）；相册多选上传图片（压缩、进度、取消、重试、角色切换、移除补偿）；收藏夹管理；系统分享文本/图片快速创建；`/p/{id}` 深链同源跳转。
+- 本地草稿与队列：编辑器草稿、待上传队列按「服务器 + 新建/提示词」自动保存，断网或退出后可恢复，保存/删除成功才清除。
+- 安全：Bearer token 用 Android Keystore AES-256-GCM 加密存储并自动迁移旧明文；`http://` 服务器默认拒绝需显式确认，应用层阻断未授权明文请求；release 仅使用环境变量提供的正式签名（缺省输出未签名包，不回退 debug 签名），开启 R8。
+- 技术栈：Kotlin 2.1 + Jetpack Compose + Material 3 + Navigation + DataStore + OkHttp + Coil（不引 Room/Retrofit）。
+- 测试与发布：69 个 JVM 单测（JUnit + coroutines-test + MockWebServer）；GitHub Actions 自动跑单测、构建 Debug/Release 并校验签名，产物在 Actions 运行页的 Artifacts 里下载。
 
-详见 [`android/README.md`](./android/README.md)。
+详见 [`android/README.md`](./android/README.md)、[`docs/TEST_REPORT_V2.md`](./docs/TEST_REPORT_V2.md)、[`docs/RELEASE_BUILD_V2.md`](./docs/RELEASE_BUILD_V2.md)、[`docs/SECURITY_CHECK_V2.md`](./docs/SECURITY_CHECK_V2.md)、[`docs/DATA_MIGRATION_V2.md`](./docs/DATA_MIGRATION_V2.md)；版本变化见 [`CHANGELOG.md`](./CHANGELOG.md)。
 
 ## 环境变量
 
@@ -203,8 +206,8 @@ netsh interface portproxy show v4tov4
 
 ```
 app/                 # 页面与 Route Handlers
-  api/auth|public|admin|health
-  api/v1/            # 客户端接口（meta / auth/token / prompts / tags）
+  api/v1/            # 客户端接口（meta / auth/token / prompts（含 PATCH）/ uploads / collections / tags）
+  api/admin|public|auth|health
   admin/(panel)/     # 登录保护的后台页面
   p/[id], media/[...path]
   not-found.tsx        # 自定义 404
@@ -221,10 +224,13 @@ lib/
   site.ts            # 站点名与对外 URL（运行时读 SITE_URL）
   media.ts, urls.ts  # 路径安全、媒体 URL
   validators.ts      # zod 入参校验
+  uploads.ts         # 共享图片上传校验/落盘服务（后台与 v1 共用）
   backup/            # tar 打包、WebDAV、配置加密、调度
+tests/               # 服务端 API 集成测试（npm run test:api）
+docs/                # v2.0 契约/迁移/测试/安全/发布文档与基线审计
 scripts/backup.sh
-android/             # 纯本地 Android App（Compose + Room），由 GitHub Actions 构建
-.github/workflows/   # android.yml：推送 android/** 即自动出 APK
+android/             # Android 原生客户端（Compose + DataStore + OkHttp + Coil），由 GitHub Actions 测试与构建
+.github/workflows/   # android.yml：单测 + Debug/Release 构建 + 可选正式签名校验
 Dockerfile / docker-compose.yml / next.config.ts
 ```
 

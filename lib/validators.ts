@@ -49,6 +49,23 @@ export const promptSchema = z.object({
 });
 
 export const roleSchema = z.enum(['example', 'reference', 'generated']);
+
+/** v1 图片引用比后台更严格：原图必须在 original/，缩略图必须在 thumb/。 */
+export const v1ImageSchema = imageSchema.superRefine((value, ctx) => {
+  if (!value.filePath.startsWith('original/')) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['filePath'], message: '原图路径必须以 original/ 开头' });
+  }
+  if (!value.thumbPath.startsWith('thumb/')) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['thumbPath'], message: '缩略图路径必须以 thumb/ 开头' });
+  }
+});
+
+export const v1PromptSchema = promptSchema.extend({
+  images: z.array(v1ImageSchema).max(20).optional(),
+});
+
+export const v1PromptPatchSchema = v1PromptSchema.partial();
+
 export const promptIdsSchema = z.object({ promptIds: z.array(z.number().int().positive()).max(500) });
 export const collectionIdsSchema = z.object({ ids: z.array(z.number().int().positive()).max(500) });
 export const deleteUploadSchema = z.object({ filePath: relPath, thumbPath: relPath });

@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -41,6 +43,7 @@ fun SettingsScreen(
     onThemeMode: (ThemeMode) -> Unit,
     onDynamicColor: (Boolean) -> Unit,
     onOpenServers: () -> Unit,
+    onClearCache: () -> Unit,
 ) {
     Scaffold(
         topBar = {
@@ -133,7 +136,7 @@ fun SettingsScreen(
                         )
                         Text(
                             text = "API v${server.apiVersion ?: "?"} · " +
-                                if (server.hasValidToken) "已登录 ${server.username.orEmpty()}".trim() else "未登录",
+                                if (server.isLoggedIn) "已登录 ${server.username.orEmpty()}".trim() else "未登录",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 4.dp),
@@ -143,6 +146,47 @@ fun SettingsScreen(
                         onClick = onOpenServers,
                         modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                     ) { Text("管理服务器") }
+                }
+            }
+
+            SectionTitle("存储与缓存")
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "按服务器分别保存编辑器草稿、最近浏览（最多 30 条）和待上传图片队列；" +
+                            "图片缓存上限约 100MB，可随时手动清理。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FilledTonalButton(
+                        onClick = onClearCache,
+                        enabled = !state.clearingCache,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (state.clearingCache) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.padding(horizontal = 4.dp))
+                            Text("清理中…")
+                        } else {
+                            Text("清理图片缓存")
+                        }
+                    }
+                    state.cacheMessage?.let { message ->
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        text = "草稿与最近浏览请在对应服务器页面操作；移除服务器会同时清掉它的本地数据。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 
@@ -157,8 +201,8 @@ fun SettingsScreen(
                     InfoRow("应用包名", BuildConfig.APPLICATION_ID)
                     InfoRow("接口契约", "/api/v1 · Bearer")
                     Text(
-                        text = "客户端不内置任何服务器地址，也不在本机保存提示词；" +
-                            "所有内容都来自你选择的兼容服务器。",
+                        text = "客户端不内置任何服务器地址；提示词内容来自你选择的服务器，本地仅保存按服务器隔离的草稿、" +
+                            "最近浏览、待上传图片与图片缓存。登录凭证使用 Android Keystore 加密保存。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),

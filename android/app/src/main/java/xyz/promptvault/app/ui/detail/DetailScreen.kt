@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
@@ -21,10 +22,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -34,12 +39,19 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -48,10 +60,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import xyz.promptvault.app.data.CollectionSummary
 import xyz.promptvault.app.data.PromptDetail
+import xyz.promptvault.app.data.PromptImage
 import xyz.promptvault.app.ui.common.EmptyState
 import xyz.promptvault.app.ui.common.LoadingBlock
+import xyz.promptvault.app.ui.common.NetworkImage
 import xyz.promptvault.app.ui.common.formatDay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,10 +77,23 @@ fun DetailScreen(
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onEdit: () -> Unit,
+    onOpenServers: () -> Unit,
+    onOpenCollectionPicker: () -> Unit,
+    onCloseCollectionPicker: () -> Unit,
+    onRetryCollections: () -> Unit,
+    onAddToCollection: (Long) -> Unit,
+    onNoticeShown: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
+    var fullscreenIndex by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(state.notice) {
+        val notice = state.notice ?: return@LaunchedEffect
+        Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+        onNoticeShown()
+    }
 
     fun copy(text: String, label: String) {
         clipboard.setText(AnnotatedString(text))
@@ -90,6 +119,9 @@ fun DetailScreen(
                     val detail = state.detail
                     if (detail != null) {
                         if (state.canWrite) {
+                            IconButton(onClick = onOpenCollectionPicker) {
+                                Icon(Icons.Default.Star, contentDescription = "加入收藏夹")
+                            }
                             IconButton(onClick = onEdit) {
                                 Icon(Icons.Default.Edit, contentDescription = "编辑")
                             }
@@ -139,6 +171,12 @@ fun DetailScreen(
                     actionLabel = "重试",
                     onAction = onRetry,
                 )
+                if (!state.canWrite) {
+                    TextButton(
+                        onClick = onOpenServers,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
+                    ) { Text("去服务器页登录") }
+                }
             }
 
             else -> Column(
@@ -149,7 +187,7 @@ fun DetailScreen(
                     .padding(horizontal = 16.dp),
             ) {
                 if (detail.images.isNotEmpty()) {
-                    PromptGallery(detail)
+                    PromptGallery(detail = detail, onOpenImage = { index -> fullscreenIndex = index })
                     Spacer(Modifier.padding(top = 12.dp))
                 }
 
@@ -252,6 +290,13 @@ fun DetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("复制正向提示词") }
 
+                if (state.canWrite) {
+                    FilledTonalButton(
+                        onClick = onOpenCollectionPicker,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    ) { Text("加入收藏夹") }
+                }
+
                 val pageUrl = state.pageUrl
                 if (pageUrl != null) {
                     OutlinedButton(
@@ -271,10 +316,33 @@ fun DetailScreen(
             }
         }
     }
+
+    fullscreenIndex?.let { index ->
+        val detail = state.detail
+        if (detail != null && detail.images.isNotEmpty()) {
+            FullscreenImageViewer(
+                images = detail.images,
+                initialIndex = index.coerceIn(0, detail.images.lastIndex),
+                onDismiss = { fullscreenIndex = null },
+            )
+        }
+    }
+
+    if (state.pickerVisible) {
+        CollectionPickerDialog(
+            collections = state.collections,
+            loading = state.collectionsLoading,
+            error = state.collectionsError,
+            addingTo = state.addingTo,
+            onDismiss = onCloseCollectionPicker,
+            onRetry = onRetryCollections,
+            onPick = onAddToCollection,
+        )
+    }
 }
 
 @Composable
-private fun PromptGallery(detail: PromptDetail) {
+private fun PromptGallery(detail: PromptDetail, onOpenImage: (Int) -> Unit) {
     val pagerState = rememberPagerState(pageCount = { detail.images.size })
     Box(
         modifier = Modifier
@@ -285,11 +353,13 @@ private fun PromptGallery(detail: PromptDetail) {
     ) {
         HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
             val image = detail.images[page]
-            AsyncImage(
+            NetworkImage(
                 model = image.url,
-                contentDescription = detail.title,
+                contentDescription = "${detail.title} 图片 ${page + 1}",
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable { onOpenImage(page) },
             )
         }
         if (detail.images.size > 1) {
@@ -305,7 +375,165 @@ private fun PromptGallery(detail: PromptDetail) {
                 )
             }
         }
+        Surface(
+            modifier = Modifier.align(Alignment.BottomStart).padding(10.dp),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+        ) {
+            Text(
+                text = "点击查看大图",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+        }
     }
+}
+
+/** 全屏看图：左右滑动切换、点关闭或返回键退出；加载中/失败有占位，不阻塞页面。 */
+@Composable
+private fun FullscreenImageViewer(
+    images: List<PromptImage>,
+    initialIndex: Int,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { images.size })
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+                val image = images[page]
+                NetworkImage(
+                    model = image.url,
+                    contentDescription = "图片 ${page + 1}",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Surface(
+                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
+                shape = RoundedCornerShape(50),
+                color = Color.Black.copy(alpha = 0.55f),
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "关闭", tint = Color.White)
+                }
+            }
+            if (images.size > 1) {
+                Surface(
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.55f),
+                ) {
+                    Text(
+                        text = "${pagerState.currentPage + 1} / ${images.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollectionPickerDialog(
+    collections: List<CollectionSummary>,
+    loading: Boolean,
+    error: String?,
+    addingTo: Long?,
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit,
+    onPick: (Long) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("加入收藏夹") },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                when {
+                    loading && collections.isEmpty() -> Box(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp) }
+
+                    error != null && collections.isEmpty() -> Column {
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        TextButton(onClick = onRetry) { Text("重试") }
+                    }
+
+                    collections.isEmpty() -> Text(
+                        text = "还没有收藏夹，请先到收藏夹页面创建。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    else -> Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (error != null) {
+                            Text(
+                                text = error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        collections.forEach { collection ->
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = collection.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${if (collection.isPublic) "公开" else "私有"} · ${collection.promptCount} 条",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    val busy = addingTo == collection.id
+                                    TextButton(
+                                        onClick = { onPick(collection.id) },
+                                        enabled = addingTo == null,
+                                    ) {
+                                        if (busy) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Text("加入")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
 }
 
 @Composable

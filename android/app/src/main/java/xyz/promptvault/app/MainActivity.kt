@@ -1,5 +1,6 @@
 package xyz.promptvault.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -24,6 +25,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         CrashReporter.mark(this, "activity:onCreate")
         val container = (application as PromptVaultApp).container
+        // 冷启动也可能带着系统分享/App Link 进来；IntentRouter 会立即收敛为应用内事件。
+        container.intentRouter.handle(intent)
         CrashReporter.mark(this, "activity:setContent")
         setContent {
             val settings by container.settingsRepository.settings
@@ -45,5 +48,11 @@ class MainActivity : ComponentActivity() {
                 })
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        (application as PromptVaultApp).container.intentRouter.handle(intent)
     }
 }

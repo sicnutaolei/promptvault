@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!--
+      明文策略：平台层允许 cleartext 是因为用户可能显式选择局域网 HTTP 服务器（逐 host 的网络策略无法静态配置）；
+      应用层 RemoteApi.buildUrl 默认阻止所有 http:// 地址，只有用户在“添加服务器”时勾选风险确认后才会放行该服务器。
+    -->
     <application
         android:name=".PromptVaultApp"
         android:allowBackup="false"
@@ -19,11 +23,48 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="true"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.PromptVault"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- 系统分享文本：进入快速创建，文本预填为正向提示词，URL 提取为来源链接。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+
+            <!-- 系统分享单张图片（可同时带 EXTRA_TEXT）。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+
+            <!-- 系统分享多张图片。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+
+            <!--
+              提示词页面链接 http(s)://<已保存服务器>/p/{id}。
+              未做 autoVerify（服务器域名由用户自行添加，无法预置 assetlinks）；未安装/未匹配时由系统浏览器打开。
+              应用内只接受 /p/{正整数} 路径，origin 必须与已保存服务器同源才会打开。
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="*" />
+                <data android:pathPrefix="/p/" />
             </intent-filter>
         </activity>
     </application>
